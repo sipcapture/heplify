@@ -452,11 +452,39 @@ func (s *Sniffer) createAFPacketSource(socket config.SocketSettings, snapLen int
 	return handle, nil
 }
 
+// defaultRTCPFilter is the built-in BPF template for RTCP when ProtocolSettings.Filter
+// is empty. It keeps the v1 header check (V=2, PT 200–204) and adds an IPv6 branch
+// (no extension headers: 40-byte IPv6 + 8-byte UDP → ip6[48]/ip6[49]).
+const defaultRTCPFilter = "(udp and portrange $minport-$maxport and " +
+	"((ip and udp[8] & 0xc0 = 0x80 and udp[9] >= 200 and udp[9] <= 204) or " +
+	"(ip6 and ip6[6] = 17 and ip6[48] & 0xc0 = 0x80 and ip6[49] >= 200 and ip6[49] <= 204)))"
+
+// protocolFilter returns the BPF expression for one protocol entry. A non-empty
+// Filter template replaces the automatic "<proto> and portrange" parts after
+// $minport/$maxport substitution. An empty Filter on an RTCP entry uses the
+// built-in RTCP header check.
+func protocolFilter(p config.ProtocolSettings) string {
+	f := strings.TrimSpace(p.Filter)
+	if f == "" {
+		if !strings.EqualFold(p.Name, "RTCP") {
+			return ""
+		}
+		f = defaultRTCPFilter
+	}
+	f = strings.ReplaceAll(f, "$minport", fmt.Sprintf("%d", p.MinPort))
+	f = strings.ReplaceAll(f, "$maxport", fmt.Sprintf("%d", p.MaxPort))
+	return f
+}
+
 func (s *Sniffer) buildBPFFilter(socket config.SocketSettings) string {
 	var parts []string
 
 	for _, proto := range s.cfg.ProtocolSettings {
 		if proto.MinPort == 0 && proto.MaxPort == 0 {
+			continue
+		}
+		if f := protocolFilter(proto); f != "" {
+			parts = append(parts, "("+f+")")
 			continue
 		}
 		portExpr := ""

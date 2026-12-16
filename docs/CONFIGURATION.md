@@ -151,8 +151,18 @@ Array of protocol definitions used to auto-generate BPF capture filters and to d
 | `min_port` | uint16 | Start of port range for this protocol |
 | `max_port` | uint16 | End of port range for this protocol |
 | `protocol` | []string | Layer-4 protocols: `udp`, `tcp` |
-| `filter` | string | Optional BPF filter template. `$minport`/`$maxport` are substituted automatically |
+| `filter` | string | Optional BPF filter template. When set, it **replaces** the automatic `<proto> and portrange` expression for that protocol (it is not combined with it). `$minport`/`$maxport` are substituted from `min_port`/`max_port`. |
 | `description` | string | Human-readable description |
+
+For an `RTCP` entry with an empty `filter` (including the built-in CLI `SIPRTCP` mode), heplify applies a built-in header check so the kernel only copies RTCP-shaped UDP packets (version 2, payload type 200–204) for both IPv4 and IPv6 (IPv6 assumes no extension headers):
+
+```text
+(udp and portrange $minport-$maxport and
+ ((ip and udp[8] & 0xc0 = 0x80 and udp[9] >= 200 and udp[9] <= 204) or
+  (ip6 and ip6[6] = 17 and ip6[48] & 0xc0 = 0x80 and ip6[49] >= 200 and ip6[49] <= 204)))
+```
+
+A socket-level `bpf_filter` (or `-bpf`) still overrides the entire auto-generated filter.
 
 > **Note:** `LOG` (syslog) mode does not require a `protocol` entry — it starts a dedicated UDP listener on port 514 independently of the BPF capture path.
 

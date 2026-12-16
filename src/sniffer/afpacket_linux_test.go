@@ -3,11 +3,15 @@
 package sniffer
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
+	"github.com/google/gopacket/pcap"
+	"github.com/sipcapture/heplify/src/config"
 )
 
 func TestDetectLinkType(t *testing.T) {
@@ -59,6 +63,137 @@ func TestCompileBPFFilterRawIPLinkType(t *testing.T) {
 	if _, err := compileBPFFilter(layers.LinkTypeRaw, 65535, filter); err != nil {
 		t.Fatalf("compileBPFFilter(raw IP) returned error: %v", err)
 	}
+}
+
+func TestRTCPFilterMatchesOnlyRTCP(t *testing.T) {
+	s := &Sniffer{cfg: &config.Config{
+		ProtocolSettings: []config.ProtocolSettings{
+			{Name: "SIP", MinPort: 5060, MaxPort: 5090, Protocol: []string{"udp", "tcp"}},
+			{Name: "RTCP", MinPort: 1024, MaxPort: 65535, Protocol: []string{"udp"}},
+		},
+		TransportSettings: []config.TransportSettings{
+			{Active: true, Port: 9060},
+		},
+	}}
+	filter := s.buildBPFFilter(config.SocketSettings{})
+	bpf, err := pcap.NewBPF(layers.LinkTypeEthernet, 65535, filter)
+	if err != nil {
+		t.Fatalf("NewBPF(%q): %v", filter, err)
+	}
+
+	srcMAC, _ := net.ParseMAC("02:00:00:00:00:01")
+	dstMAC, _ := net.ParseMAC("02:00:00:00:00:02")
+	srcIP4 := net.ParseIP("192.0.2.10").To4()
+	dstIP4 := net.ParseIP("192.0.2.20").To4()
+	srcIP6 := net.ParseIP("2001:db8::10")
+	dstIP6 := net.ParseIP("2001:db8::20")
+
+	buildUDP4 := func(srcPort, dstPort uint16, payload []byte) []byte {
+		t.Helper()
+		buf := gopacket.NewSerializeBuffer()
+		opts := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
+		ip := &layers.IPv4{
+			Version:  4,
+			IHL:      5,
+			TTL:      64,
+			Protocol: layers.IPProtocolUDP,
+			SrcIP:    srcIP4,
+			DstIP:    dstIP4,
+		}
+		udp := &layers.UDP{SrcPort: layers.UDPPort(srcPort), DstPort: layers.UDPPort(dstPort)}
+		if err := udp.SetNetworkLayerForChecksum(ip); err != nil {
+			t.Fatalf("SetNetworkLayerForChecksum: %v", err)
+		}
+		if err := gopacket.SerializeLayers(buf, opts,
+			&layers.Ethernet{SrcMAC: srcMAC, DstMAC: dstMAC, EthernetType: layers.EthernetTypeIPv4},
+			ip, udp, gopacket.Payload(payload),
+		); err != nil {
+			t.Fatalf("SerializeLayers IPv4: %v", err)
+		}
+		return buf.Bytes()
+	}
+	buildUDP6 := func(srcPort, dstPort uint16, payload []byte) []byte {
+		t.Helper()
+		buf := gopacket.NewSerializeBuffer()
+		opts := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
+		ip := &layers.IPv6{
+			Version:    6,
+			NextHeader: layers.IPProtocolUDP,
+			HopLimit:   64,
+			SrcIP:      srcIP6,
+			DstIP:      dstIP6,
+		}
+		udp := &layers.UDP{SrcPort: layers.UDPPort(srcPort), DstPort: layers.UDPPort(dstPort)}
+		if err := udp.SetNetworkLayerForChecksum(ip); err != nil {
+			t.Fatalf("SetNetworkLayerForChecksum: %v", err)
+		}
+		if err := gopacket.SerializeLayers(buf, opts,
+			&layers.Ethernet{SrcMAC: srcMAC, DstMAC: dstMAC, EthernetType: layers.EthernetTypeIPv6},
+			ip, udp, gopacket.Payload(payload),
+		); err != nil {
+			t.Fatalf("SerializeLayers IPv6: %v", err)
+		}
+		return buf.Bytes()
+	}
+	match := func(pkt []byte) bool {
+		ci := gopacket.CaptureInfo{CaptureLength: len(pkt), Length: len(pkt)}
+		return bpf.Matches(ci, pkt)
+	}
+
+	cases := []struct {
+		name string
+		pkt  []byte
+		want bool
+	}{
+		{"ipv4 RTCP SR", buildUDP4(10000, 10001, []byte{0x80, 0xC8, 0x00, 0x06, 0x00, 0x00, 0x00, 0x01}), true},
+		{"ipv4 RTP PT0", buildUDP4(10000, 10001, []byte{0x80, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}), false},
+		{"ipv4 RTP PT96", buildUDP4(10000, 10001, []byte{0x80, 0x60, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}), false},
+		{"ipv6 RTCP RR", buildUDP6(10000, 10001, []byte{0x81, 0xC9, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01}), true},
+		{"ipv6 RTP", buildUDP6(10000, 10001, []byte{0x80, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}), false},
+		{"sip udp 5060", buildUDP4(5060, 5060, []byte("INVITE sip:bob@example.com SIP/2.0\r\n\r\n")), true},
+		{"hep udp 9060", buildUDP4(12345, 9060, []byte{0x48, 0x45, 0x50, 0x33}), false},
+	}
+	for _, tc := range cases {
+		if got := match(tc.pkt); got != tc.want {
+			t.Errorf("%s: Matches = %v, want %v (filter=%q)", tc.name, got, tc.want, filter)
+		}
+	}
+}
+
+func TestExampleConfigFiltersCompile(t *testing.T) {
+	path := findExampleConfig(t)
+	cfg, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig(%s): %v", path, err)
+	}
+	s := &Sniffer{cfg: cfg}
+	socket := config.SocketSettings{}
+	if len(cfg.SocketSettings) > 0 {
+		socket = cfg.SocketSettings[0]
+	}
+	filter := s.buildBPFFilter(socket)
+	if filter == "" {
+		t.Fatal("expected non-empty BPF filter from example config")
+	}
+	if _, err := compileBPFFilter(layers.LinkTypeEthernet, 65535, filter); err != nil {
+		t.Fatalf("compileBPFFilter(%q): %v", filter, err)
+	}
+}
+
+func findExampleConfig(t *testing.T) string {
+	t.Helper()
+	candidates := []string{
+		"examples/heplify.json",
+		filepath.Join("..", "..", "examples", "heplify.json"),
+		filepath.Join("..", "examples", "heplify.json"),
+	}
+	for _, c := range candidates {
+		if _, err := os.Stat(c); err == nil {
+			return c
+		}
+	}
+	t.Fatal("examples/heplify.json not found")
+	return ""
 }
 
 func TestSetInterfacePromiscNonExistent(t *testing.T) {

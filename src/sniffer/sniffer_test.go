@@ -2,6 +2,7 @@ package sniffer
 
 import (
 	"net"
+	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -40,6 +41,43 @@ func TestBuildBPFFilterWithSCTP(t *testing.T) {
 	}}
 	filter := s.buildBPFFilter(config.SocketSettings{})
 	expected := "(tcp and port 3868) or (sctp and port 3868)"
+	if filter != expected {
+		t.Fatalf("unexpected filter: got %q, want %q", filter, expected)
+	}
+}
+
+func TestBuildBPFFilterRTCPDefault(t *testing.T) {
+	s := &Sniffer{cfg: &config.Config{
+		ProtocolSettings: []config.ProtocolSettings{
+			{Name: "RTCP", MinPort: 1024, MaxPort: 65535, Protocol: []string{"udp"}},
+		},
+	}}
+	filter := s.buildBPFFilter(config.SocketSettings{})
+	if !strings.Contains(filter, "udp[9] >= 200") {
+		t.Fatalf("expected RTCP PT check in filter, got %q", filter)
+	}
+	if !strings.Contains(filter, "ip6[49]") {
+		t.Fatalf("expected IPv6 RTCP check in filter, got %q", filter)
+	}
+	if strings.Contains(filter, "(udp and portrange 1024-65535)") {
+		t.Fatalf("plain RTCP port-range filter without header check should be absent, got %q", filter)
+	}
+}
+
+func TestBuildBPFFilterUsesTemplate(t *testing.T) {
+	s := &Sniffer{cfg: &config.Config{
+		ProtocolSettings: []config.ProtocolSettings{
+			{
+				Name:     "CUSTOM",
+				Filter:   "udp and portrange $minport-$maxport and udp[8] = 1",
+				MinPort:  5000,
+				MaxPort:  6000,
+				Protocol: []string{"udp"},
+			},
+		},
+	}}
+	filter := s.buildBPFFilter(config.SocketSettings{})
+	expected := "(udp and portrange 5000-6000 and udp[8] = 1)"
 	if filter != expected {
 		t.Fatalf("unexpected filter: got %q, want %q", filter, expected)
 	}
