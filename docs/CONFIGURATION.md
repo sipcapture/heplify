@@ -42,7 +42,7 @@ Array of capture interfaces. At least one active entry is required for packet sn
 | `device` | string | `"any"` | Network interface to capture on (`any`, `eth0`, etc.) |
 | `promisc` | bool | `true` | Enable promiscuous mode |
 | `snap_len` | int | `8192` | Maximum bytes to capture per packet |
-| `capture_mode` | []string | `["SIP","RTCP"]` | Protocols to capture. Values: `SIP`, `RTP`, `RTCP`, `DNS`, `LOG`, `HEP` |
+| `capture_mode` | []string | `["SIP","RTCP"]` | Protocols to capture. Values: `SIP`, `RTCP`, `DNS`, `LOG`, `HEP` (`RTP` is a deprecated alias for `RTCP`) |
 | `tcp_reasm` | bool | `false` | Enable TCP stream reassembly |
 | `sip_reasm` | bool | `false` | Enable SIP reassembly for fragmented TCP (Skype for Business, Lync) |
 | `ipfragments` | bool | `true` | Handle IP fragmented packets |
@@ -143,7 +143,7 @@ Array of protocol definitions used to auto-generate BPF capture filters and to d
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `name` | string | Protocol identifier referenced in `capture_mode`. Built-in: `SIP`, `RTP`, `RTCP`, `DNS`, `HEP` |
+| `name` | string | Protocol identifier referenced in `capture_mode`. Built-in: `SIP`, `RTCP`, `DNS`, `HEP` (`RTP` is a deprecated alias for `RTCP`: RTP media is never forwarded) |
 | `min_port` | uint16 | Start of port range for this protocol |
 | `max_port` | uint16 | End of port range for this protocol |
 | `protocol` | []string | Layer-4 protocols: `udp`, `tcp` |

@@ -88,7 +88,7 @@ Defined in `statPrometheusLabel` (`stats.go`):
 | `sip` | SIP packet |
 | `rtcp` | RTCP |
 | `rtcp_fail` | RTCP: `CorrelateRTCP` returned `nil` (no correlation) |
-| `rtp` | RTP |
+| `rtp` | RTP media seen on the RTCP port range and dropped (never forwarded) |
 | `dns` | DNS |
 | `log` | LOG |
 | `hep_sent` | Sniffer-side “sent”: after enqueue via HEP `SendNoErr` or after an Arrow Flight record send — **not** the same as `heplify_hep_sent_count` |

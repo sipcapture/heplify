@@ -74,7 +74,7 @@ Replace `__0__` with `__1__`, `__2__`, … for additional sockets.
 | `HEPLIFY_SOCKET__0__VXLAN` | bool | Decode VXLAN encapsulation |
 | `HEPLIFY_SOCKET__0__PCAP_FILE` | string | Path to pcap file for replay mode |
 | `HEPLIFY_SOCKET__0__SNAP_LEN` | int | Capture snapshot length in bytes |
-| `HEPLIFY_SOCKET__0__CAPTURE_MODE__N` | string | Protocol capture modes (N = 0..4), e.g. `SIP`, `RTP`, `RTCP` |
+| `HEPLIFY_SOCKET__0__CAPTURE_MODE__N` | string | Protocol capture modes (N = 0..4), e.g. `SIP`, `RTCP`, `DNS` |
 | `HEPLIFY_SOCKET__0__FANOUT_ID` | uint16 | AF_PACKET fanout group ID |
 | `HEPLIFY_SOCKET__0__FANOUT_WORKERS` | int | Number of AF_PACKET fanout workers |
 | `HEPLIFY_SOCKET__0__BUFFER_SIZE_MB` | int | AF_PACKET ring buffer size in MB |
@@ -117,7 +117,7 @@ Custom port-range to protocol mappings. Up to 5 entries (indices 0–4).
 
 | Variable | Type | Description |
 |---|---|---|
-| `HEPLIFY_PROTOCOL__0__NAME` | string | Protocol name, e.g. `SIP`, `RTP` |
+| `HEPLIFY_PROTOCOL__0__NAME` | string | Protocol name, e.g. `SIP`, `RTCP` |
 | `HEPLIFY_PROTOCOL__0__FILTER` | string | BPF filter override for this protocol |
 | `HEPLIFY_PROTOCOL__0__MIN_PORT` | uint16 | Port range start (inclusive) |
 | `HEPLIFY_PROTOCOL__0__MAX_PORT` | uint16 | Port range end (inclusive) |
@@ -305,11 +305,11 @@ export HEPLIFY_TRANSPORT__0__HOST=homer.example.com
 export HEPLIFY_TRANSPORT__0__PORT=9060
 export HEPLIFY_TRANSPORT__0__TRANSPORT=udp
 
-# Capture on eth0, SIP + RTP
+# Capture on eth0, SIP + RTCP
 export HEPLIFY_SOCKET__0__ACTIVE=true
 export HEPLIFY_SOCKET__0__DEVICE=eth0
 export HEPLIFY_SOCKET__0__CAPTURE_MODE__0=SIP
-export HEPLIFY_SOCKET__0__CAPTURE_MODE__1=RTP
+export HEPLIFY_SOCKET__0__CAPTURE_MODE__1=RTCP
 
 # Drop OPTIONS and REGISTER from capture
 export HEPLIFY_SIP_SETTINGS_DISCARD_METHODS__0=OPTIONS
@@ -358,7 +358,7 @@ services:
       HEPLIFY_SOCKET__0__ACTIVE: "true"
       HEPLIFY_SOCKET__0__DEVICE: eth0
       HEPLIFY_SOCKET__0__CAPTURE_MODE__0: SIP
-      HEPLIFY_SOCKET__0__CAPTURE_MODE__1: RTP
+      HEPLIFY_SOCKET__0__CAPTURE_MODE__1: RTCP
       HEPLIFY_SIP_SETTINGS_DISCARD_METHODS__0: OPTIONS
       HEPLIFY_LOG_SETTINGS_LEVEL: info
       HEPLIFY_LOG_SETTINGS_STDOUT: "true"
@@ -405,7 +405,7 @@ spec:
             - name: HEPLIFY_SOCKET__0__CAPTURE_MODE__0
               value: SIP
             - name: HEPLIFY_SOCKET__0__CAPTURE_MODE__1
-              value: RTP
+              value: RTCP
             - name: HEPLIFY_LOG_SETTINGS_LEVEL
               value: warn
             - name: HEPLIFY_LOG_SETTINGS_STDOUT

@@ -18,7 +18,7 @@ heplify/
 ├── src/cmd/heplify/     # Entry point: CLI flags, startup, graceful shutdown
 ├── config/             # Config structs, JSON loader, validation
 ├── collector/          # HEP relay server (receive → re-encode → forward)
-├── decoder/            # Protocol parsers (SIP, RTCP, RTP, DNS, NG, WebSocket)
+├── decoder/            # Protocol parsers (SIP, RTCP, DNS, NG, WebSocket)
 │   └── ownlayers/      # Custom gopacket layers (VXLAN, ERSPAN, HPERM)
 ├── dump/               # PCAP writer with rotation and optional compression
 ├── hep/                # HEP v3 encoder (binary TLV)

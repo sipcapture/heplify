@@ -117,6 +117,11 @@ func New(cfg *config.Config, lua *script.Engine) *Sniffer {
 	cache, _ := lru.New(10000)
 	dbg := parseDebugFlags(cfg.DebugSelectors)
 	dbg.logPayload = cfg.LogSettings.LogPayload
+	for i, p := range cfg.ProtocolSettings {
+		if p.Name == "RTP" {
+			log.Warn().Int("protocol", i).Msg(`Protocol name "RTP" is deprecated and handled as "RTCP": heplify never forwards RTP media. Rename it to "RTCP"`)
+		}
+	}
 	return &Sniffer{
 		cfg:        cfg,
 		lua:        lua,
@@ -688,10 +693,8 @@ func (s *Sniffer) handleProtocol(pkt *decoder.Packet, proto config.ProtocolSetti
 	switch proto.Name {
 	case "SIP":
 		s.handleSIP(pkt, sender)
-	case "RTCP":
+	case "RTCP", "RTP": // "RTP" is a deprecated alias for "RTCP"
 		s.handleRTCP(pkt, sender)
-	case "RTP":
-		s.handleRTP(pkt, sender)
 	case "DNS":
 		s.handleDNS(pkt, sender)
 	case "DIAMETER":
@@ -797,6 +800,16 @@ func (s *Sniffer) handleRTCP(pkt *decoder.Packet, sender Sender) {
 	if !s.cfg.RtcpSettings.Active {
 		return
 	}
+	// The RTCP port range also carries RTP media (and, with rtcp-mux per
+	// RFC 5761, RTCP and RTP share a port). RTP is never forwarded: count
+	// it and drop it before RTCP parsing so it does not inflate RTCPFail.
+	if decoder.IsRTP(pkt.Payload) {
+		if s.debug.rtp {
+			log.Debug().Str("src", fmt.Sprintf("%s:%d", pkt.SrcIP, pkt.SrcPort)).Msg("[rtp] packet skipped")
+		}
+		s.stats.Inc(StatRTP)
+		return
+	}
 	jsonData, cid, mos := decoder.CorrelateRTCP(pkt.SrcIP, pkt.SrcPort, pkt.DstIP, pkt.DstPort, pkt.Payload)
 	if jsonData == nil {
 		s.stats.Inc(StatRTCPFail)
@@ -818,21 +831,6 @@ func (s *Sniffer) handleRTCP(pkt *decoder.Packet, sender Sender) {
 		apiserver.ObserveRTCPMetrics(pkt.Payload, s.cfg.SystemSettings.NodeName, pkt.SrcIP, pkt.DstIP, s.promTargetMap)
 	}
 	s.sendHEPWithMOS(pkt, 5, mos, sender)
-}
-
-func (s *Sniffer) handleRTP(pkt *decoder.Packet, sender Sender) {
-	// RFC 5761 rtcp-mux: RTCP multiplexed on the RTP port.
-	// Detect by RTP version==2 and RTCP payload type range [200,223].
-	if len(pkt.Payload) >= 2 &&
-		(pkt.Payload[0]&0xC0)>>6 == 2 &&
-		pkt.Payload[1] >= 200 && pkt.Payload[1] <= 223 {
-		s.handleRTCP(pkt, sender)
-		return
-	}
-	if s.debug.rtp {
-		log.Debug().Str("src", fmt.Sprintf("%s:%d", pkt.SrcIP, pkt.SrcPort)).Msg("[rtp] packet")
-	}
-	s.stats.Inc(StatRTP)
 }
 
 func (s *Sniffer) handleDNS(pkt *decoder.Packet, sender Sender) {
