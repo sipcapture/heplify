@@ -79,8 +79,11 @@ lifecycle_inside() {
     if [ "${kind}" = deb ]; then
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq
-        install_pkg() { apt-get install -y -qq "$1" >/dev/null; }
-        reinstall_pkg() { apt-get install -y -qq --reinstall "$1" >/dev/null; }
+        # The upgrade test edits /etc/heplify/heplify.json. When the new
+        # package also ships a changed conffile, dpkg prompts and fails
+        # without a TTY: keep the local version, as the check below expects.
+        install_pkg() { apt-get install -y -qq -o Dpkg::Options::=--force-confold "$1" >/dev/null; }
+        reinstall_pkg() { apt-get install -y -qq -o Dpkg::Options::=--force-confold --reinstall "$1" >/dev/null; }
     else
         # DNF_OPTS: extra dnf options, e.g. --disablerepo='*' when offline.
         # shellcheck disable=SC2086
