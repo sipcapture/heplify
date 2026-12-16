@@ -54,10 +54,13 @@ func TestBuildBPFFilterRTCPDefault(t *testing.T) {
 	}}
 	filter := s.buildBPFFilter(config.SocketSettings{})
 	if !strings.Contains(filter, "udp[9] >= 200") {
-		t.Fatalf("expected RTCP PT check in filter, got %q", filter)
+		t.Fatalf("expected RTCP PT lower bound in filter, got %q", filter)
 	}
-	if !strings.Contains(filter, "ip6[49]") {
-		t.Fatalf("expected IPv6 RTCP check in filter, got %q", filter)
+	if !strings.Contains(filter, "udp[9] <= 207") {
+		t.Fatalf("expected RTCP PT upper bound 207 (incl. XR) in filter, got %q", filter)
+	}
+	if !strings.Contains(filter, "ip6[49] <= 207") {
+		t.Fatalf("expected IPv6 RTCP PT upper bound 207 in filter, got %q", filter)
 	}
 	if strings.Contains(filter, "(udp and portrange 1024-65535)") {
 		t.Fatalf("plain RTCP port-range filter without header check should be absent, got %q", filter)

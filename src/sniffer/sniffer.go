@@ -453,11 +453,12 @@ func (s *Sniffer) createAFPacketSource(socket config.SocketSettings, snapLen int
 }
 
 // defaultRTCPFilter is the built-in BPF template for RTCP when ProtocolSettings.Filter
-// is empty. It keeps the v1 header check (V=2, PT 200–204) and adds an IPv6 branch
-// (no extension headers: 40-byte IPv6 + 8-byte UDP → ip6[48]/ip6[49]).
+// is empty. It matches RTCP headers that ParseRTCP can decode (V=2, PT 200–207,
+// including XR 207 for VoIP Metrics MOS) and adds an IPv6 branch (no extension
+// headers: 40-byte IPv6 + 8-byte UDP → ip6[48]/ip6[49]).
 const defaultRTCPFilter = "(udp and portrange $minport-$maxport and " +
-	"((ip and udp[8] & 0xc0 = 0x80 and udp[9] >= 200 and udp[9] <= 204) or " +
-	"(ip6 and ip6[6] = 17 and ip6[48] & 0xc0 = 0x80 and ip6[49] >= 200 and ip6[49] <= 204)))"
+	"((ip and udp[8] & 0xc0 = 0x80 and udp[9] >= 200 and udp[9] <= 207) or " +
+	"(ip6 and ip6[6] = 17 and ip6[48] & 0xc0 = 0x80 and ip6[49] >= 200 and ip6[49] <= 207)))"
 
 // protocolFilter returns the BPF expression for one protocol entry. A non-empty
 // Filter template replaces the automatic "<proto> and portrange" parts after
