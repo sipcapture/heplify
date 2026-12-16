@@ -105,6 +105,34 @@ func TestParseRTCP_XR_VoIPMetricsBlock(t *testing.T) {
 	}
 }
 
+func TestIsRTP(t *testing.T) {
+	cases := []struct {
+		name    string
+		payload []byte
+		want    bool
+	}{
+		{"RTP PCMU", []byte{0x80, 0x00}, true},
+		{"RTP PCMA marker set", []byte{0x80, 0x88}, true},
+		{"RTP dynamic PT 111", []byte{0x80, 111}, true},
+		{"RTP dynamic PT 111 marker set", []byte{0x80, 0x80 | 111}, true},
+		{"RTCP SR", []byte{0x80, RTCPTypeSR}, false},
+		{"RTCP RR with RC=1", []byte{0x81, RTCPTypeRR}, false},
+		{"RTCP XR", []byte{0x80, RTCPTypeXR}, false},
+		{"RFC 5761 lower bound 192", []byte{0x80, 192}, false},
+		{"RFC 5761 upper bound 223", []byte{0x80, 223}, false},
+		{"just above RTCP range", []byte{0x80, 224}, true},
+		{"version 0", []byte{0x00, 0x00}, false},
+		{"version 1", []byte{0x40, 0x00}, false},
+		{"too short", []byte{0x80}, false},
+		{"empty", nil, false},
+	}
+	for _, c := range cases {
+		if got := IsRTP(c.payload); got != c.want {
+			t.Errorf("%s: IsRTP(% x) = %v, want %v", c.name, c.payload, got, c.want)
+		}
+	}
+}
+
 // An RR with no report blocks followed by another RR in the same compound
 // packet must not borrow the second packet's report block.
 func TestParseRTCPCompoundUsesOwnLength(t *testing.T) {

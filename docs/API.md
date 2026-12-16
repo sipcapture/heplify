@@ -101,7 +101,7 @@ Returns a full live statistics snapshot. Protected by HTTP Basic Auth when `api_
 | `sip` | Packets decoded as SIP |
 | `rtcp` | RTCP packets successfully decoded |
 | `rtcp_fail` | RTCP packets that failed to decode |
-| `rtp` | RTP packets |
+| `rtp` | RTP media packets seen on the RTCP port range and dropped (never forwarded) |
 | `dns` | DNS packets |
 | `log` | Syslog packets |
 | `hep_sent` | Packets successfully sent as HEP |

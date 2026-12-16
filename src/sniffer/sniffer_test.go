@@ -335,3 +335,65 @@ func metricHasLabels(metricLabels []*io_prometheus_client.LabelPair, want map[st
 	}
 	return true
 }
+
+func rtcpTestSniffer() *Sniffer {
+	cfg := &config.Config{}
+	cfg.RtcpSettings.Active = true
+	return &Sniffer{cfg: cfg, stats: NewStats()}
+}
+
+func rtcpTestPacket(payload []byte) *decoder.Packet {
+	return &decoder.Packet{
+		SrcIP:   net.ParseIP("192.0.2.10"),
+		DstIP:   net.ParseIP("192.0.2.20"),
+		SrcPort: 40000,
+		DstPort: 40002,
+		Payload: payload,
+	}
+}
+
+func TestHandleRTCPDropsRTPWithoutCountingFailure(t *testing.T) {
+	s := rtcpTestSniffer()
+	rtp := make([]byte, 172)
+	rtp[0], rtp[1] = 0x80, 0x00 // V=2, PT=0 (PCMU)
+
+	s.handleRTCP(rtcpTestPacket(rtp), nil)
+
+	snap := s.stats.Snapshot()
+	if snap.RTP != 1 || snap.RTCPFail != 0 || snap.RTCP != 0 {
+		t.Fatalf("RTP=%d RTCPFail=%d RTCP=%d, want 1/0/0", snap.RTP, snap.RTCPFail, snap.RTCP)
+	}
+}
+
+func TestHandleRTCPStillParsesRTCP(t *testing.T) {
+	s := rtcpTestSniffer()
+	sr := make([]byte, 28)
+	sr[0], sr[1] = 0x80, decoder.RTCPTypeSR
+	sr[3] = 6
+
+	// No SDP was seen for this flow, so correlation fails: the packet must
+	// reach the RTCP path (RTCPFail), not be mistaken for RTP.
+	s.handleRTCP(rtcpTestPacket(sr), nil)
+
+	snap := s.stats.Snapshot()
+	if snap.RTP != 0 || snap.RTCPFail != 1 {
+		t.Fatalf("RTP=%d RTCPFail=%d, want 0/1", snap.RTP, snap.RTCPFail)
+	}
+}
+
+func TestHandleProtocolRTPIsRTCPAlias(t *testing.T) {
+	s := rtcpTestSniffer()
+	rtp := []byte{0x80, 0x08, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1}
+	sr := make([]byte, 28)
+	sr[0], sr[1] = 0x80, decoder.RTCPTypeSR
+	sr[3] = 6
+
+	proto := config.ProtocolSettings{Name: "RTP"}
+	s.handleProtocol(rtcpTestPacket(rtp), proto, config.SocketSettings{}, nil)
+	s.handleProtocol(rtcpTestPacket(sr), proto, config.SocketSettings{}, nil)
+
+	snap := s.stats.Snapshot()
+	if snap.RTP != 1 || snap.RTCPFail != 1 {
+		t.Fatalf("RTP=%d RTCPFail=%d, want 1/1", snap.RTP, snap.RTCPFail)
+	}
+}

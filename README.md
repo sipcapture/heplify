@@ -294,7 +294,7 @@ Capture:
   -pr string
         Port range to capture SIP (default "5060-5090")
   -m string
-        Capture mode [SIP, SIPDNS, SIPLOG, SIPRTCP, SIPRTP, DIAMETER, SIPDIAMETER, SIPRTCPDIAMETER] (default "SIPRTCP")
+        Capture mode [SIP, SIPDNS, SIPLOG, SIPRTCP, SIPDIAMETER, DIAMETER, SIPRTCPDIAMETER] (default "SIPRTCP")
   -vlan
         Enable VLAN support
   -erspan

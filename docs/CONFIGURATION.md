@@ -42,7 +42,7 @@ Array of capture interfaces. At least one active entry is required for packet sn
 | `device` | string | `"any"` | Network interface to capture on (`any`, `eth0`, etc.) |
 | `promisc` | bool | `true` | Enable promiscuous mode |
 | `snap_len` | int | `8192` | Maximum bytes to capture per packet |
-| `capture_mode` | []string | `["SIP","RTCP"]` | Protocols to capture. Values: `SIP`, `RTP`, `RTCP`, `DNS`, `LOG`, `HEP` |
+| `capture_mode` | []string | `["SIP","RTCP"]` | Protocols to capture. Values: `SIP`, `RTCP`, `DNS`, `LOG`, `HEP` (`RTP` is a deprecated alias for `RTCP`) |
 | `tcp_reasm` | bool | `false` | Enable TCP stream reassembly |
 | `sip_reasm` | bool | `false` | Enable SIP reassembly for fragmented TCP (Skype for Business, Lync) |
 | `ipfragments` | bool | `true` | Handle IP fragmented packets |
@@ -147,7 +147,7 @@ Array of protocol definitions used to auto-generate BPF capture filters and to d
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `name` | string | Protocol identifier referenced in `capture_mode`. Built-in: `SIP`, `RTP`, `RTCP`, `DNS`, `HEP` |
+| `name` | string | Protocol identifier referenced in `capture_mode`. Built-in: `SIP`, `RTCP`, `DNS`, `HEP` (`RTP` is a deprecated alias for `RTCP`: RTP media is never forwarded) |
 | `min_port` | uint16 | Start of port range for this protocol. **Required** together with `max_port`: an entry with both ports unset (0) is skipped entirely, even when `filter` is set. |
 | `max_port` | uint16 | End of port range for this protocol. **Required** together with `min_port` (see above). |
 | `protocol` | []string | Layer-4 protocols: `udp`, `tcp` |
@@ -162,7 +162,7 @@ For an `RTCP` entry with an empty `filter` (including the built-in CLI `SIPRTCP`
   (ip6 and ip6[6] = 17 and ip6[48] & 0xc0 = 0x80 and ip6[49] >= 200 and ip6[49] <= 207)))
 ```
 
-An `RTP` entry is used only by sockets whose `capture_mode` includes `RTP`, both in the auto-generated BPF filter and when matching packets. It covers the same UDP port range as `RTCP` and matches every RTP stream, so in a `SIP`+`RTCP` socket it would otherwise copy all RTP to user space. Other entries apply to every socket regardless of `capture_mode`.
+`RTP` is a deprecated alias for `RTCP`: heplify never forwards RTP media, and RTP packets that reach the RTCP handler are counted as `rtp` and dropped. A legacy `RTP` entry is used only by sockets whose `capture_mode` includes `RTP`, both in the auto-generated BPF filter and when matching packets. It covers the same UDP port range as `RTCP` and usually matches every RTP stream, so in a `SIP`+`RTCP` socket it would otherwise copy all RTP to user space. Rename such entries to `RTCP` and drop any RTP-only `filter`. Other entries apply to every socket regardless of `capture_mode`.
 
 A socket-level `bpf_filter` (or `-bpf`) still overrides the entire auto-generated filter.
 

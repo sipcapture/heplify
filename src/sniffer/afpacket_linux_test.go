@@ -233,56 +233,19 @@ func TestExampleSIPFilterMatchesSmallACK(t *testing.T) {
 	}
 }
 
-// TestExampleRTPFilterMatchesIPv4AndIPv6 ensures the example RTP template keeps
-// RTP over both IPv4 and IPv6 (the template is applied since #422).
-func TestExampleRTPFilterMatchesIPv4AndIPv6(t *testing.T) {
+// TestExampleConfigNeverPassesRTP builds the full filter from the packaged
+// config (#422): heplify never forwards RTP media, so RTP must not reach user
+// space whatever the capture_mode, including the deprecated RTP mode, while
+// RTCP passes in every case.
+func TestExampleConfigNeverPassesRTP(t *testing.T) {
 	cfg, err := config.LoadConfig(findExampleConfig(t))
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}
-	var rtpFilter string
 	for _, p := range cfg.ProtocolSettings {
-		if p.Name == "RTP" && p.Filter != "" {
-			rtpFilter = protocolFilter(p)
-			break
+		if p.Name == "RTP" {
+			t.Fatal(`example config must not have an "RTP" protocol entry (deprecated alias for RTCP)`)
 		}
-	}
-	if rtpFilter == "" {
-		t.Fatal("expected RTP filter template in example config")
-	}
-	bpf, err := pcap.NewBPF(layers.LinkTypeEthernet, 65535, rtpFilter)
-	if err != nil {
-		t.Fatalf("NewBPF(%q): %v", rtpFilter, err)
-	}
-
-	rtp := []byte{0x80, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}
-	notRTP := []byte{0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}
-	cases := []struct {
-		name string
-		pkt  []byte
-		want bool
-	}{
-		{"ipv4 RTP", buildTestUDP(t, false, 20000, 30000, rtp), true},
-		{"ipv6 RTP", buildTestUDP(t, true, 20000, 30000, rtp), true},
-		{"ipv4 version 0", buildTestUDP(t, false, 20000, 30000, notRTP), false},
-		{"ipv6 version 0", buildTestUDP(t, true, 20000, 30000, notRTP), false},
-		{"ipv6 RTP below port range", buildTestUDP(t, true, 53, 1000, rtp), false},
-	}
-	for _, tc := range cases {
-		ci := gopacket.CaptureInfo{CaptureLength: len(tc.pkt), Length: len(tc.pkt)}
-		if got := bpf.Matches(ci, tc.pkt); got != tc.want {
-			t.Errorf("%s: Matches = %v, want %v (filter=%q)", tc.name, got, tc.want, rtpFilter)
-		}
-	}
-}
-
-// TestExampleConfigRTPFollowsCaptureMode builds the full filter from the
-// packaged config (#422): RTP reaches user space only when the socket's
-// capture_mode includes RTP, while RTCP passes in both cases.
-func TestExampleConfigRTPFollowsCaptureMode(t *testing.T) {
-	cfg, err := config.LoadConfig(findExampleConfig(t))
-	if err != nil {
-		t.Fatalf("LoadConfig: %v", err)
 	}
 	if len(cfg.SocketSettings) == 0 {
 		t.Fatal("expected a socket in example config")
@@ -302,8 +265,10 @@ func TestExampleConfigRTPFollowsCaptureMode(t *testing.T) {
 		{cfg.SocketSettings[0].CaptureMode, true, rtp, "packaged mode, ipv6 RTP", false},
 		{cfg.SocketSettings[0].CaptureMode, false, rtcpSR, "packaged mode, ipv4 RTCP", true},
 		{cfg.SocketSettings[0].CaptureMode, true, rtcpSR, "packaged mode, ipv6 RTCP", true},
-		{[]string{"SIP", "RTP"}, false, rtp, "SIP+RTP, ipv4 RTP", true},
-		{[]string{"SIP", "RTP"}, true, rtp, "SIP+RTP, ipv6 RTP", true},
+		{[]string{"SIP", "RTP"}, false, rtp, "SIP+RTP, ipv4 RTP", false},
+		{[]string{"SIP", "RTP"}, true, rtp, "SIP+RTP, ipv6 RTP", false},
+		{[]string{"SIP", "RTP"}, false, rtcpSR, "SIP+RTP, ipv4 RTCP", true},
+		{[]string{"SIP", "RTP"}, true, rtcpSR, "SIP+RTP, ipv6 RTCP", true},
 	}
 	for _, tc := range cases {
 		socket := cfg.SocketSettings[0]
