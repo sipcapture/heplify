@@ -162,6 +162,8 @@ For an `RTCP` entry with an empty `filter` (including the built-in CLI `SIPRTCP`
   (ip6 and ip6[6] = 17 and ip6[48] & 0xc0 = 0x80 and ip6[49] >= 200 and ip6[49] <= 207)))
 ```
 
+An `RTP` entry is used only by sockets whose `capture_mode` includes `RTP`, both in the auto-generated BPF filter and when matching packets. It covers the same UDP port range as `RTCP` and matches every RTP stream, so in a `SIP`+`RTCP` socket it would otherwise copy all RTP to user space. Other entries apply to every socket regardless of `capture_mode`.
+
 A socket-level `bpf_filter` (or `-bpf`) still overrides the entire auto-generated filter.
 
 > **Note:** `LOG` (syslog) mode does not require a `protocol` entry — it starts a dedicated UDP listener on port 514 independently of the BPF capture path.

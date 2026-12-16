@@ -276,6 +276,51 @@ func TestExampleRTPFilterMatchesIPv4AndIPv6(t *testing.T) {
 	}
 }
 
+// TestExampleConfigRTPFollowsCaptureMode builds the full filter from the
+// packaged config (#422): RTP reaches user space only when the socket's
+// capture_mode includes RTP, while RTCP passes in both cases.
+func TestExampleConfigRTPFollowsCaptureMode(t *testing.T) {
+	cfg, err := config.LoadConfig(findExampleConfig(t))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if len(cfg.SocketSettings) == 0 {
+		t.Fatal("expected a socket in example config")
+	}
+	s := &Sniffer{cfg: cfg}
+
+	rtp := []byte{0x80, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}
+	rtcpSR := []byte{0x80, 0xC8, 0x00, 0x06, 0x00, 0x00, 0x00, 0x01}
+	cases := []struct {
+		modes    []string
+		v6       bool
+		payload  []byte
+		name     string
+		wantPass bool
+	}{
+		{cfg.SocketSettings[0].CaptureMode, false, rtp, "packaged mode, ipv4 RTP", false},
+		{cfg.SocketSettings[0].CaptureMode, true, rtp, "packaged mode, ipv6 RTP", false},
+		{cfg.SocketSettings[0].CaptureMode, false, rtcpSR, "packaged mode, ipv4 RTCP", true},
+		{cfg.SocketSettings[0].CaptureMode, true, rtcpSR, "packaged mode, ipv6 RTCP", true},
+		{[]string{"SIP", "RTP"}, false, rtp, "SIP+RTP, ipv4 RTP", true},
+		{[]string{"SIP", "RTP"}, true, rtp, "SIP+RTP, ipv6 RTP", true},
+	}
+	for _, tc := range cases {
+		socket := cfg.SocketSettings[0]
+		socket.CaptureMode = tc.modes
+		filter := s.buildBPFFilter(socket)
+		bpf, err := pcap.NewBPF(layers.LinkTypeEthernet, 65535, filter)
+		if err != nil {
+			t.Fatalf("%s: NewBPF(%q): %v", tc.name, filter, err)
+		}
+		pkt := buildTestUDP(t, tc.v6, 20000, 30000, tc.payload)
+		ci := gopacket.CaptureInfo{CaptureLength: len(pkt), Length: len(pkt)}
+		if got := bpf.Matches(ci, pkt); got != tc.wantPass {
+			t.Errorf("%s: Matches = %v, want %v (filter=%q)", tc.name, got, tc.wantPass, filter)
+		}
+	}
+}
+
 // buildTestUDP returns an Ethernet frame carrying payload in UDP over IPv4 or IPv6.
 func buildTestUDP(t *testing.T, ipv6 bool, srcPort, dstPort uint16, payload []byte) []byte {
 	t.Helper()

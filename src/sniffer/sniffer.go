@@ -477,11 +477,27 @@ func protocolFilter(p config.ProtocolSettings) string {
 	return f
 }
 
+// protocolActive reports whether a protocol entry is used for a socket, both in
+// the auto-generated BPF filter and when dispatching packets. An RTP entry
+// covers the same UDP port range as RTCP and matches every RTP stream, so it is
+// used only when the socket's capture_mode includes RTP; otherwise RTP would
+// still reach user space in SIP+RTCP mode (#422) and RTCP on those ports would
+// be dispatched to the RTP handler first. Other entries are always used.
+func protocolActive(p config.ProtocolSettings, socket config.SocketSettings) bool {
+	if p.Name == "RTP" && len(socket.CaptureMode) > 0 {
+		return hasCaptureMode(socket.CaptureMode, "RTP")
+	}
+	return true
+}
+
 func (s *Sniffer) buildBPFFilter(socket config.SocketSettings) string {
 	var parts []string
 
 	for _, proto := range s.cfg.ProtocolSettings {
 		if proto.MinPort == 0 && proto.MaxPort == 0 {
+			continue
+		}
+		if !protocolActive(proto, socket) {
 			continue
 		}
 		if f := protocolFilter(proto); f != "" {
@@ -804,6 +820,9 @@ func (s *Sniffer) processPacket(data []byte, ci gopacket.CaptureInfo, dec *decod
 
 	// Match against configured protocols
 	for _, protoSetting := range s.cfg.ProtocolSettings {
+		if !protocolActive(protoSetting, socket) {
+			continue
+		}
 		if !matchProtocol(protoSetting, pkt.Protocol) {
 			continue
 		}

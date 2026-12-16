@@ -86,6 +86,44 @@ func TestBuildBPFFilterUsesTemplate(t *testing.T) {
 	}
 }
 
+func TestProtocolActiveRTPFollowsCaptureMode(t *testing.T) {
+	rtp := config.ProtocolSettings{Name: "RTP", MinPort: 1024, MaxPort: 65535, Protocol: []string{"udp"}}
+	hep := config.ProtocolSettings{Name: "HEP", MinPort: 9062, MaxPort: 9063, Protocol: []string{"udp"}}
+	cases := []struct {
+		name  string
+		proto config.ProtocolSettings
+		modes []string
+		want  bool
+	}{
+		{"RTP without RTP mode", rtp, []string{"SIP", "RTCP"}, false},
+		{"RTP with RTP mode", rtp, []string{"SIP", "RTP"}, true},
+		{"RTP with no capture mode", rtp, nil, true},
+		{"other entry not in capture mode", hep, []string{"SIP", "RTCP"}, true},
+	}
+	for _, tc := range cases {
+		if got := protocolActive(tc.proto, config.SocketSettings{CaptureMode: tc.modes}); got != tc.want {
+			t.Errorf("%s: protocolActive = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestBuildBPFFilterSkipsRTPWithoutRTPMode(t *testing.T) {
+	s := &Sniffer{cfg: &config.Config{
+		ProtocolSettings: []config.ProtocolSettings{
+			{Name: "SIP", MinPort: 5060, MaxPort: 5090, Protocol: []string{"udp"}},
+			{Name: "RTP", MinPort: 1024, MaxPort: 65535, Protocol: []string{"udp"}},
+		},
+	}}
+	filter := s.buildBPFFilter(config.SocketSettings{CaptureMode: []string{"SIP", "RTCP"}})
+	if want := "(udp and portrange 5060-5090)"; filter != want {
+		t.Fatalf("SIP+RTCP mode: got %q, want %q", filter, want)
+	}
+	filter = s.buildBPFFilter(config.SocketSettings{CaptureMode: []string{"SIP", "RTP"}})
+	if !strings.Contains(filter, "(udp and portrange 1024-65535)") {
+		t.Fatalf("SIP+RTP mode: expected RTP port range in filter, got %q", filter)
+	}
+}
+
 func TestMatchProtocolSCTP(t *testing.T) {
 	setting := config.ProtocolSettings{
 		Name:     "DIAMETER",
