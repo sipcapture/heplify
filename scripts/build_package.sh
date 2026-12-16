@@ -1,6 +1,7 @@
 #!/bin/bash
 #
 # build_package.sh - Build heplify deb/rpm packages using nfpm via Docker
+#   (deb: dynamically linked binary, rpm: static binary)
 #
 # Usage:
 #   ./scripts/build_package.sh [VERSION]
@@ -52,14 +53,9 @@ if [ ! -f "${ROOT_DIR}/${PACKAGE}" ]; then
         "${SCRIPT_DIR}/build_libpcap.sh"
     fi
     BUILD_DATE="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-    CGO_ENABLED=1 \
-    CGO_CFLAGS="-I${LIBPCAP_DIR}/include" \
-    CGO_LDFLAGS="-L${LIBPCAP_DIR}/lib" \
-    go build \
-        -ldflags "-s -w -X main.Version=${VERSION} -X main.BuildDate=${BUILD_DATE} -linkmode external -extldflags '-static'" \
-        -trimpath \
-        -o "${PACKAGE}" \
-        ./src/cmd/heplify
+    GIT_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+    VERSION="${VERSION}" BUILD_DATE="${BUILD_DATE}" GIT_COMMIT="${GIT_COMMIT}" \
+        bash "${SCRIPT_DIR}/build_static.sh" "${ROOT_DIR}/${PACKAGE}" amd64
     log_info "Static build complete: ${PACKAGE}"
 fi
 
@@ -69,11 +65,17 @@ if ! command -v docker &>/dev/null; then
     exit 1
 fi
 
+# --- Dynamic binary for the DEB (system libc and libpcap, built on Debian 12) ---
+log_info "Building dynamically linked binary for the .deb..."
+VERSION="${VERSION}" "${SCRIPT_DIR}/build_deb_binary.sh" "${ROOT_DIR}/${PACKAGE}-deb"
+
 # --- Build DEB ---
 log_info "Building .deb package..."
 docker run --rm \
     -v "${ROOT_DIR}:/tmp/pkg" \
     -e VERSION="${VERSION}" \
+    -e ARCH="${ARCH}" \
+    -e BINARY="${PACKAGE}-deb" \
     -w /tmp/pkg \
     goreleaser/nfpm pkg \
         --config /tmp/pkg/nfpm.yaml \
@@ -85,6 +87,8 @@ log_info "Building .rpm package..."
 docker run --rm \
     -v "${ROOT_DIR}:/tmp/pkg" \
     -e VERSION="${VERSION}" \
+    -e ARCH="${ARCH}" \
+    -e BINARY="${PACKAGE}" \
     -w /tmp/pkg \
     goreleaser/nfpm pkg \
         --config /tmp/pkg/nfpm.yaml \
@@ -93,4 +97,5 @@ log_info "Created: ${PACKAGE}-${VERSION}-${ARCH}.rpm"
 
 echo ""
 log_info "Done! Packages:"
+rm -f "${ROOT_DIR}/${PACKAGE}-deb"
 ls -lh "${ROOT_DIR}/${PACKAGE}-${VERSION}-${ARCH}".{deb,rpm} 2>/dev/null || true

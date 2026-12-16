@@ -131,6 +131,12 @@ func ParseRTCP(data []byte) (ssrcBytes []byte, jsonData []byte, mos uint16) {
 	if header.Version != 2 {
 		return nil, nil, 0
 	}
+	// Only the first packet of a compound RTCP datagram is reported. Limit
+	// parsing to its own length so report and XR blocks are never read from
+	// the packet that follows it.
+	if pktLen := (int(header.Length) + 1) * 4; pktLen < len(data) {
+		data = data[:pktLen]
+	}
 
 	var pkt rtcpPacketJSON
 	var ssrc uint32
@@ -196,7 +202,8 @@ func ParseRTCP(data []byte) (ssrcBytes []byte, jsonData []byte, mos uint16) {
 		offset := 8
 		for offset+4 <= len(data) {
 			blockType := data[offset]
-			blockLen := int(binary.BigEndian.Uint16(data[offset+2:offset+4])+1) * 4
+			// Widen before +1: uint16(0xFFFF)+1 wraps to 0 and would loop forever.
+			blockLen := (int(binary.BigEndian.Uint16(data[offset+2:offset+4])) + 1) * 4
 			if offset+blockLen > len(data) {
 				break
 			}

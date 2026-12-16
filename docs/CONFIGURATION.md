@@ -55,6 +55,7 @@ Array of capture interfaces. At least one active entry is required for packet sn
 | `buffer_size_mb` | int | `0` | AF_PACKET ring buffer size in MB. `0` = OS default |
 | `cpu_limit` | int | `0` | Max CPU cores to use. `0` = no limit |
 | `pcap_file` | string | `""` | Read from a pcap file instead of a live interface |
+| `tunnel_allowed_sources` | []string | `[]` | Outer source IPs/CIDRs allowed to deliver VXLAN, GRE, ERSPAN or IP-in-IP traffic. Other tunneled packets are dropped. Empty = any |
 
 > **Note:** To receive incoming HEP from other agents (collector/proxy mode), use the top-level [`collector_settings`](#collector_settings) section, not `socket`.
 
@@ -92,8 +93,11 @@ Array of HEP destinations. Multiple active **primary** entries (`failover_only: 
 | `port` | int | `9060` | Destination port |
 | `transport` | string | `"udp"` | Network transport: `udp`, `tcp`, `tls`, `grpc-flight` |
 | `password` | string | `""` | HEP authentication password |
-| `payload_zip` | bool | `false` | Compress HEP payload with zlib |
+| `payload_zip` | bool | `false` | Gzip each HEP packet. UDP only: on `tcp`/`tls` the receiver cannot find message boundaries (a warning is logged) |
 | `skip_verify` | bool | `false` | Skip TLS certificate verification |
+| `ca_file` | string | `""` | PEM CA bundle used to verify the server (TLS and `grpc-flight` with TLS). Empty = system roots |
+| `cert_file` / `key_file` | string | `""` | Client certificate and key for mutual TLS. Set both or neither |
+| `server_name` | string | `""` | Name to verify in the server certificate. Default: `host` |
 | `keepalive` | int | `5` | TCP keepalive interval in seconds. `0` = disabled |
 | `max_retries` | int | `0` | Max reconnect attempts. `0` = unlimited |
 
@@ -144,11 +148,23 @@ Array of protocol definitions used to auto-generate BPF capture filters and to d
 | Field | Type | Description |
 |-------|------|-------------|
 | `name` | string | Protocol identifier referenced in `capture_mode`. Built-in: `SIP`, `RTCP`, `DNS`, `HEP` (`RTP` is a deprecated alias for `RTCP`: RTP media is never forwarded) |
-| `min_port` | uint16 | Start of port range for this protocol |
-| `max_port` | uint16 | End of port range for this protocol |
+| `min_port` | uint16 | Start of port range for this protocol. **Required** together with `max_port`: an entry with both ports unset (0) is skipped entirely, even when `filter` is set. |
+| `max_port` | uint16 | End of port range for this protocol. **Required** together with `min_port` (see above). |
 | `protocol` | []string | Layer-4 protocols: `udp`, `tcp` |
-| `filter` | string | Optional BPF filter template. `$minport`/`$maxport` are substituted automatically |
+| `filter` | string | Optional BPF filter template. When set, it **replaces** the automatic `<proto> and portrange` expression for that protocol (it is not combined with it). `$minport`/`$maxport` are substituted from `min_port`/`max_port`. |
 | `description` | string | Human-readable description |
+
+For an `RTCP` entry with an empty `filter` (including the built-in CLI `SIPRTCP` mode), heplify applies a built-in header check so the kernel only copies RTCP-shaped UDP packets (version 2, payload type 200–207, matching what `ParseRTCP` decodes including XR) for both IPv4 and IPv6 (IPv6 assumes no extension headers):
+
+```text
+(udp and portrange $minport-$maxport and
+ ((ip and udp[8] & 0xc0 = 0x80 and udp[9] >= 200 and udp[9] <= 207) or
+  (ip6 and ip6[6] = 17 and ip6[48] & 0xc0 = 0x80 and ip6[49] >= 200 and ip6[49] <= 207)))
+```
+
+`RTP` is a deprecated alias for `RTCP`: heplify never forwards RTP media, and RTP packets that reach the RTCP handler are counted as `rtp` and dropped. A legacy `RTP` entry is used only by sockets whose `capture_mode` includes `RTP`, both in the auto-generated BPF filter and when matching packets. It covers the same UDP port range as `RTCP` and usually matches every RTP stream, so in a `SIP`+`RTCP` socket it would otherwise copy all RTP to user space. Rename such entries to `RTCP` and drop any RTP-only `filter`. Other entries apply to every socket regardless of `capture_mode`.
+
+A socket-level `bpf_filter` (or `-bpf`) still overrides the entire auto-generated filter.
 
 > **Note:** `LOG` (syslog) mode does not require a `protocol` entry — it starts a dedicated UDP listener on port 514 independently of the BPF capture path.
 
@@ -385,6 +401,10 @@ Lua scripting engine for per-packet custom processing and filtering.
 | `active` | bool | `false` | Enable Lua scripting engine |
 | `file` | string | `""` | Path to the Lua script file |
 | `hep_filter` | string | `""` | Comma-separated HEP ProtoTypes to pass to the script (e.g. `"1,5"` for SIP and RTCP). Empty = all types |
+| `timeout_ms` | int | `100` | Time limit for one script call; a call that runs longer is aborted. `-1` disables the limit |
+| `unsafe` | bool | `false` | Open the full Lua standard library. By default only `base` (without `dofile`, `loadfile`, `load`, `require`), `table`, `string`, `math` and `os.time`/`os.date`/`os.clock`/`os.difftime` are available |
+
+`HashTable` holds at most 100000 keys; `set` on a new key beyond that raises a script error.
 
 **Example:**
 
@@ -453,7 +473,16 @@ Equivalent CLI flag: `-hin proto:host:port`
 | `active` | bool | `false` | Enable the HEP collector listener |
 | `host` | string | `"0.0.0.0"` | Listen host |
 | `port` | int | `9060` | Listen port |
-| `proto` | string | `"udp"` | Listen protocol: `udp`, `tcp`, `both`, or `http2` |
+| `proto` | string | `"udp"` | Listen protocol: `udp`, `tcp`, `both`, `http2` or `tls` |
+| `allowed_cidrs` | []string | `[]` | Source IPs/CIDRs allowed to send HEP. Empty = any |
+| `auth_token` | string | `""` | Required auth key (HEP chunk 0x0e) on every packet |
+| `cert_file` | string | `""` | Server certificate for `proto: "tls"` |
+| `key_file` | string | `""` | Server key for `proto: "tls"` |
+| `max_connections` | int | `1024` | Maximum concurrent TCP/TLS connections |
+| `workers` | int | `8` | Packet processing goroutines |
+| `read_timeout_sec` | int | `60` | Idle timeout per TCP/TLS connection |
+
+See [COLLECTOR.md](COLLECTOR.md#securing-the-collector) for a hardened example.
 
 **Example:**
 

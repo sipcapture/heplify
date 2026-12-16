@@ -46,6 +46,13 @@ func (a *SIPAssembler) FlushOlderThan(t time.Time) {
 	a.asm.FlushOlderThan(t)
 }
 
+// FlushAll delivers and closes every stream (end of a pcap file).
+func (a *SIPAssembler) FlushAll() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.asm.FlushAll()
+}
+
 // ── stream factory ────────────────────────────────────────────────────────────
 
 type sipStreamFactory struct{ cb SIPCallback }
@@ -113,6 +120,10 @@ func (s *sipStream) process() {
 			msgLen := DiameterMessageLength(s.buf)
 			if msgLen == 0 {
 				// Not a valid Diameter header — fall through to SIP/other.
+			} else if msgLen > maxStreamBuffer {
+				// Would never fit in the buffer: drop and resync.
+				s.resetBuffer()
+				return
 			} else if msgLen > len(s.buf) {
 				return // wait for more data
 			} else {
@@ -134,6 +145,9 @@ func (s *sipStream) process() {
 		if bytes.HasPrefix(s.buf, []byte("GET ")) || bytes.HasPrefix(s.buf, []byte("HTTP/")) {
 			end := bytes.Index(s.buf, []byte("\r\n\r\n"))
 			if end < 0 {
+				if len(s.buf) > maxStreamBuffer {
+					s.resetBuffer()
+				}
 				return // wait for more data
 			}
 			s.buf = s.buf[end+4:]
@@ -142,33 +156,47 @@ func (s *sipStream) process() {
 		}
 
 		// SIP-over-WebSocket: try to unwrap the WS frame first.
-		if IsWebSocketFrame(s.buf) {
-			sipPayload, err := ExtractSIPFromWebSocket(s.buf)
-			if err != nil || len(sipPayload) == 0 {
-				// Incomplete WS frame — wait for more.
+		if IsWebSocketFrame(s.buf) || isWSControlFrame(s.buf) {
+			frameLen, err := WSFrameLen(s.buf)
+			if err != nil {
+				if errors.Is(err, ErrWSHeaderTooShort) && len(s.buf) <= maxStreamBuffer {
+					return // incomplete WS frame, wait for more
+				}
+				s.resetBuffer()
 				return
 			}
-			pkt := s.buildPacket(sipPayload)
-			if pkt != nil {
-				s.cb(pkt)
+			if frameLen > maxStreamBuffer {
+				s.resetBuffer()
+				return
 			}
-			// Advance past the whole WS frame (frame length ≠ payload length).
-			// Use the full buffer length as a safe approximation; the next
-			// iteration will restart cleanly if there is trailing data.
-			s.buf = s.buf[:0]
-			s.clearTimestamp()
-			return
+			if frameLen > len(s.buf) {
+				return // wait for more data
+			}
+			if sipPayload, err := ExtractSIPFromWebSocket(s.buf[:frameLen]); err == nil && len(sipPayload) > 0 {
+				if pkt := s.buildPacket(sipPayload); pkt != nil {
+					s.cb(pkt)
+				}
+			}
+			// Skip exactly one frame (ping/pong/non-SIP frames are dropped too).
+			s.buf = s.buf[frameLen:]
+			if len(s.buf) == 0 {
+				s.clearTimestamp()
+			}
+			continue
 		}
 
 		payload, err := parseSIPMessage(s.buf)
 		switch {
 		case errors.Is(err, errSIPTruncated):
+			if len(s.buf) > maxStreamBuffer {
+				s.resetBuffer()
+			}
 			return // wait for more data
 		case err != nil:
-			// Not SIP or corrupted — safety valve: drop if buffer is huge.
-			if len(s.buf) > 1<<20 {
-				s.buf = s.buf[:0]
-				s.clearTimestamp()
+			// Too large, not SIP or corrupted: drop once the buffer is big
+			// (or right away for an oversized message).
+			if errors.Is(err, errSIPTooLarge) || len(s.buf) > maxStreamBuffer {
+				s.resetBuffer()
 			}
 			return
 		}
@@ -186,6 +214,18 @@ func (s *sipStream) process() {
 			s.clearTimestamp()
 		}
 	}
+}
+
+// isWSControlFrame reports a final close/ping/pong frame. Those carry no SIP
+// but must be skipped, or the stream stalls behind them.
+func isWSControlFrame(b []byte) bool {
+	return len(b) >= 2 && (b[0] == 0x88 || b[0] == 0x89 || b[0] == 0x8A)
+}
+
+// resetBuffer drops all buffered data for the stream.
+func (s *sipStream) resetBuffer() {
+	s.buf = s.buf[:0]
+	s.clearTimestamp()
 }
 
 func (s *sipStream) clearTimestamp() {
@@ -252,7 +292,12 @@ func (s *sipStream) buildPacket(payload []byte) *Packet {
 var (
 	errSIPTruncated = errors.New("truncated SIP message")
 	errNotSIP       = errors.New("not SIP")
+	errSIPTooLarge  = errors.New("SIP message exceeds stream buffer limit")
 )
+
+// maxStreamBuffer caps how much unparsed data one TCP stream may hold.
+// SIP and Diameter messages larger than this are dropped.
+const maxStreamBuffer = 1 << 20
 
 var sipPrefixes = [][]byte{
 	[]byte("SIP/2.0 "),
@@ -286,6 +331,9 @@ func parseSIPMessage(data []byte) ([]byte, error) {
 	if bodyLen < 0 {
 		bodyLen = 0
 	}
+	if bodyLen > maxStreamBuffer-headerEnd {
+		return nil, errSIPTooLarge
+	}
 
 	total := headerEnd + bodyLen
 	if len(data) < total {
@@ -295,36 +343,61 @@ func parseSIPMessage(data []byte) ([]byte, error) {
 }
 
 // sipContentLength extracts the numeric value of the Content-Length header.
-var clNames = [][]byte{
-	[]byte("\r\nContent-Length:"),
-	[]byte("\r\nContent-length:"),
-	[]byte("\r\ncontent-length:"),
-	[]byte("\r\nl:"),
+func sipContentLength(data []byte) int {
+	val, ok := sipHeader(data, "Content-Length", "l")
+	if !ok {
+		return -1
+	}
+	n, valid := 0, false
+	for _, c := range val {
+		if c < '0' || c > '9' {
+			break
+		}
+		n = n*10 + int(c-'0')
+		if n > maxStreamBuffer {
+			// Absurd length: report it as too big instead of overflowing int.
+			return maxStreamBuffer + 1
+		}
+		valid = true
+	}
+	if !valid {
+		return -1
+	}
+	return n
 }
 
-func sipContentLength(data []byte) int {
-	for _, name := range clNames {
-		pos := bytes.Index(data, name)
-		if pos < 0 {
+// sipHeader returns the value of the first header whose name matches one of
+// names (case-insensitive, as RFC 3261 requires). Only the header section is
+// searched: the start line is skipped and parsing stops at the first empty
+// line, so text in the body or in other header values never matches.
+func sipHeader(msg []byte, names ...string) ([]byte, bool) {
+	// Skip the start line.
+	eol := bytes.IndexByte(msg, '\n')
+	if eol < 0 {
+		return nil, false
+	}
+	rest := msg[eol+1:]
+	for len(rest) > 0 {
+		var line []byte
+		if i := bytes.IndexByte(rest, '\n'); i >= 0 {
+			line, rest = rest[:i], rest[i+1:]
+		} else {
+			line, rest = rest, nil
+		}
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		if len(line) == 0 {
+			break // end of headers
+		}
+		colon := bytes.IndexByte(line, ':')
+		if colon <= 0 {
 			continue
 		}
-		rest := data[pos+len(name):]
-		eol := bytes.Index(rest, []byte("\r\n"))
-		if eol < 0 {
-			continue
-		}
-		val := bytes.TrimSpace(rest[:eol])
-		n, valid := 0, false
-		for _, c := range val {
-			if c < '0' || c > '9' {
-				break
+		name := bytes.TrimSpace(line[:colon])
+		for _, n := range names {
+			if bytes.EqualFold(name, []byte(n)) {
+				return bytes.TrimSpace(line[colon+1:]), true
 			}
-			n = n*10 + int(c-'0')
-			valid = true
-		}
-		if valid {
-			return n
 		}
 	}
-	return -1
+	return nil, false
 }

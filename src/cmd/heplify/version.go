@@ -7,7 +7,7 @@ import (
 
 // Version is the application version. Updated by the release build process via scripts/update_version.sh.
 // Overridden at build time with -X main.Version=<ver> ldflags by GoReleaser and Makefile.
-var Version = "2.0.28"
+var Version = "2.1.2"
 
 // BuildDate is the UTC build timestamp. Set via -X main.BuildDate=<date> ldflags at build time.
 var BuildDate = "unknown"
@@ -23,5 +23,7 @@ func printVersion() {
 	fmt.Printf("  Git commit : %s\n", GitCommit)
 	fmt.Printf("  Go version : %s\n", runtime.Version())
 	fmt.Printf("  OS/Arch    : %s/%s\n", runtime.GOOS, runtime.GOARCH)
+	fmt.Printf("  Linkage    : %s\n", linkage())
+	fmt.Printf("  libpcap    : %s\n", libpcapVersion())
 	fmt.Printf("  Go MAXPROCS: %d / NumCPU: %d\n", runtime.GOMAXPROCS(0), runtime.NumCPU())
 }

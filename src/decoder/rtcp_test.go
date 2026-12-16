@@ -1,6 +1,7 @@
 package decoder
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"testing"
@@ -129,5 +130,20 @@ func TestIsRTP(t *testing.T) {
 		if got := IsRTP(c.payload); got != c.want {
 			t.Errorf("%s: IsRTP(% x) = %v, want %v", c.name, c.payload, got, c.want)
 		}
+	}
+}
+
+// An RR with no report blocks followed by another RR in the same compound
+// packet must not borrow the second packet's report block.
+func TestParseRTCPCompoundUsesOwnLength(t *testing.T) {
+	first := []byte{0x81, 201, 0x00, 0x01, 0, 0, 0, 1} // RC=1 but Length=1: no room for a block
+	second := make([]byte, 32)
+	second[0], second[1], second[3] = 0x81, 201, 7
+	_, js, _ := ParseRTCP(append(first, second...))
+	if js == nil {
+		t.Fatal("expected JSON for the first packet")
+	}
+	if bytes.Contains(js, []byte(`"report_blocks":[{`)) {
+		t.Fatalf("report block read from the next packet: %s", js)
 	}
 }
