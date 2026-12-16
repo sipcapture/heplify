@@ -77,7 +77,7 @@
         },
         {
             "name": "RTP",
-            "filter": "(ip and portrange $minport-$maxport and ip[6] & 0x2 = 0 and ip[6:2] & 0x1fff = 0 and udp and udp[8] & 0xc0 = 0x80)",
+            "filter": "(udp and portrange $minport-$maxport and ((ip and ip[6] & 0x2 = 0 and ip[6:2] & 0x1fff = 0 and udp[8] & 0xc0 = 0x80) or (ip6 and ip6[6] = 17 and ip6[48] & 0xc0 = 0x80)))",
             "min_port": 1024,
             "max_port": 65535,
             "protocol": [

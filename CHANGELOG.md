@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **RTCP BPF header check and protocol `filter` templates ([#422](https://github.com/sipcapture/heplify/issues/422))**: in 2.x, `SIPRTCP` mode built the RTCP capture filter from the port range alone (`udp and portrange 1024-65535`), so every RTP packet reached user space and inflated CPU and `rtcp_fail`. The kernel filter again matches only RTCP headers (version 2, payload type 200–207, including XR) for IPv4 and IPv6, covering the types `ParseRTCP` decodes. Per-protocol `filter` templates with `$minport`/`$maxport` substitution are applied again and replace the automatic `<proto> and portrange` expression for that protocol (config-file templates that were ignored now take effect as documented).
+- **RTCP BPF header check and protocol `filter` templates ([#422](https://github.com/sipcapture/heplify/issues/422))**: in 2.x, `SIPRTCP` mode built the RTCP capture filter from the port range alone (`udp and portrange 1024-65535`), so every RTP packet reached user space and inflated CPU and `rtcp_fail`. The kernel filter again matches only RTCP headers (version 2, payload type 200–207, including XR) for IPv4 and IPv6, covering the types `ParseRTCP` decodes. Per-protocol `filter` templates with `$minport`/`$maxport` substitution are applied again and replace the automatic `<proto> and portrange` expression for that protocol (config-file templates that were ignored now take effect as documented). The `RTP` template in `examples/heplify.json` gains an IPv6 branch so that, now applied, it does not drop RTP over IPv6.
 
 ## [2.1.2] - 2026-11-25
 

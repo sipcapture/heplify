@@ -233,6 +233,85 @@ func TestExampleSIPFilterMatchesSmallACK(t *testing.T) {
 	}
 }
 
+// TestExampleRTPFilterMatchesIPv4AndIPv6 ensures the example RTP template keeps
+// RTP over both IPv4 and IPv6 (the template is applied since #422).
+func TestExampleRTPFilterMatchesIPv4AndIPv6(t *testing.T) {
+	cfg, err := config.LoadConfig(findExampleConfig(t))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	var rtpFilter string
+	for _, p := range cfg.ProtocolSettings {
+		if p.Name == "RTP" && p.Filter != "" {
+			rtpFilter = protocolFilter(p)
+			break
+		}
+	}
+	if rtpFilter == "" {
+		t.Fatal("expected RTP filter template in example config")
+	}
+	bpf, err := pcap.NewBPF(layers.LinkTypeEthernet, 65535, rtpFilter)
+	if err != nil {
+		t.Fatalf("NewBPF(%q): %v", rtpFilter, err)
+	}
+
+	rtp := []byte{0x80, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}
+	notRTP := []byte{0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}
+	cases := []struct {
+		name string
+		pkt  []byte
+		want bool
+	}{
+		{"ipv4 RTP", buildTestUDP(t, false, 20000, 30000, rtp), true},
+		{"ipv6 RTP", buildTestUDP(t, true, 20000, 30000, rtp), true},
+		{"ipv4 version 0", buildTestUDP(t, false, 20000, 30000, notRTP), false},
+		{"ipv6 version 0", buildTestUDP(t, true, 20000, 30000, notRTP), false},
+		{"ipv6 RTP below port range", buildTestUDP(t, true, 53, 1000, rtp), false},
+	}
+	for _, tc := range cases {
+		ci := gopacket.CaptureInfo{CaptureLength: len(tc.pkt), Length: len(tc.pkt)}
+		if got := bpf.Matches(ci, tc.pkt); got != tc.want {
+			t.Errorf("%s: Matches = %v, want %v (filter=%q)", tc.name, got, tc.want, rtpFilter)
+		}
+	}
+}
+
+// buildTestUDP returns an Ethernet frame carrying payload in UDP over IPv4 or IPv6.
+func buildTestUDP(t *testing.T, ipv6 bool, srcPort, dstPort uint16, payload []byte) []byte {
+	t.Helper()
+	srcMAC, _ := net.ParseMAC("02:00:00:00:00:01")
+	dstMAC, _ := net.ParseMAC("02:00:00:00:00:02")
+	eth := &layers.Ethernet{SrcMAC: srcMAC, DstMAC: dstMAC, EthernetType: layers.EthernetTypeIPv4}
+	udp := &layers.UDP{SrcPort: layers.UDPPort(srcPort), DstPort: layers.UDPPort(dstPort)}
+	var ip gopacket.SerializableLayer
+	if ipv6 {
+		ip6 := &layers.IPv6{
+			Version: 6, NextHeader: layers.IPProtocolUDP, HopLimit: 64,
+			SrcIP: net.ParseIP("2001:db8::10"), DstIP: net.ParseIP("2001:db8::20"),
+		}
+		if err := udp.SetNetworkLayerForChecksum(ip6); err != nil {
+			t.Fatalf("SetNetworkLayerForChecksum: %v", err)
+		}
+		eth.EthernetType = layers.EthernetTypeIPv6
+		ip = ip6
+	} else {
+		ip4 := &layers.IPv4{
+			Version: 4, IHL: 5, TTL: 64, Protocol: layers.IPProtocolUDP,
+			SrcIP: net.ParseIP("192.0.2.10").To4(), DstIP: net.ParseIP("192.0.2.20").To4(),
+		}
+		if err := udp.SetNetworkLayerForChecksum(ip4); err != nil {
+			t.Fatalf("SetNetworkLayerForChecksum: %v", err)
+		}
+		ip = ip4
+	}
+	buf := gopacket.NewSerializeBuffer()
+	opts := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
+	if err := gopacket.SerializeLayers(buf, opts, eth, ip, udp, gopacket.Payload(payload)); err != nil {
+		t.Fatalf("SerializeLayers: %v", err)
+	}
+	return buf.Bytes()
+}
+
 func findExampleConfig(t *testing.T) string {
 	t.Helper()
 	candidates := []string{
