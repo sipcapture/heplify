@@ -160,6 +160,11 @@ func New(cfg *config.Config, lua *script.Engine) *Sniffer {
 	cache, _ := lru.New(10000)
 	dbg := parseDebugFlags(cfg.DebugSelectors)
 	dbg.logPayload = cfg.LogSettings.LogPayload
+	for i, p := range cfg.ProtocolSettings {
+		if p.Name == "RTP" {
+			log.Warn().Int("protocol", i).Msg(`Protocol name "RTP" is deprecated and handled as "RTCP": heplify never forwards RTP media. Rename it to "RTCP"`)
+		}
+	}
 	return &Sniffer{
 		cfg:        cfg,
 		lua:        lua,
@@ -485,11 +490,56 @@ func (s *Sniffer) createAFPacketSource(socket config.SocketSettings, snapLen int
 	return handle, nil
 }
 
+// defaultRTCPFilter is the built-in BPF template for RTCP when ProtocolSettings.Filter
+// is empty. It matches RTCP headers that ParseRTCP can decode (V=2, PT 200–207,
+// including XR 207 for VoIP Metrics MOS) and adds an IPv6 branch (no extension
+// headers: 40-byte IPv6 + 8-byte UDP → ip6[48]/ip6[49]).
+const defaultRTCPFilter = "(udp and portrange $minport-$maxport and " +
+	"((ip and udp[8] & 0xc0 = 0x80 and udp[9] >= 200 and udp[9] <= 207) or " +
+	"(ip6 and ip6[6] = 17 and ip6[48] & 0xc0 = 0x80 and ip6[49] >= 200 and ip6[49] <= 207)))"
+
+// protocolFilter returns the BPF expression for one protocol entry. A non-empty
+// Filter template replaces the automatic "<proto> and portrange" parts after
+// $minport/$maxport substitution. An empty Filter on an RTCP entry uses the
+// built-in RTCP header check.
+func protocolFilter(p config.ProtocolSettings) string {
+	f := strings.TrimSpace(p.Filter)
+	if f == "" {
+		if !strings.EqualFold(p.Name, "RTCP") {
+			return ""
+		}
+		f = defaultRTCPFilter
+	}
+	f = strings.ReplaceAll(f, "$minport", fmt.Sprintf("%d", p.MinPort))
+	f = strings.ReplaceAll(f, "$maxport", fmt.Sprintf("%d", p.MaxPort))
+	return f
+}
+
+// protocolActive reports whether a protocol entry is used for a socket, both in
+// the auto-generated BPF filter and when dispatching packets. "RTP" is a
+// deprecated alias for "RTCP", but a legacy RTP entry usually carries a filter
+// that matches every RTP stream on the RTCP port range, so it is used only when
+// the socket's capture_mode includes RTP; otherwise all RTP would reach user
+// space in SIP+RTCP mode (#422) only to be dropped. Other entries are always used.
+func protocolActive(p config.ProtocolSettings, socket config.SocketSettings) bool {
+	if p.Name == "RTP" && len(socket.CaptureMode) > 0 {
+		return hasCaptureMode(socket.CaptureMode, "RTP")
+	}
+	return true
+}
+
 func (s *Sniffer) buildBPFFilter(socket config.SocketSettings) string {
 	var parts []string
 
 	for _, proto := range s.cfg.ProtocolSettings {
 		if proto.MinPort == 0 && proto.MaxPort == 0 {
+			continue
+		}
+		if !protocolActive(proto, socket) {
+			continue
+		}
+		if f := protocolFilter(proto); f != "" {
+			parts = append(parts, "("+f+")")
 			continue
 		}
 		portExpr := ""
@@ -808,6 +858,9 @@ func (s *Sniffer) processPacket(data []byte, ci gopacket.CaptureInfo, dec *decod
 
 	// Match against configured protocols
 	for _, protoSetting := range s.cfg.ProtocolSettings {
+		if !protocolActive(protoSetting, socket) {
+			continue
+		}
 		if !matchProtocol(protoSetting, pkt.Protocol) {
 			continue
 		}
@@ -861,10 +914,8 @@ func (s *Sniffer) handleProtocol(pkt *decoder.Packet, proto config.ProtocolSetti
 	switch proto.Name {
 	case "SIP":
 		s.handleSIP(pkt, sender)
-	case "RTCP":
+	case "RTCP", "RTP": // "RTP" is a deprecated alias for "RTCP"
 		s.handleRTCP(pkt, sender)
-	case "RTP":
-		s.handleRTP(pkt, sender)
 	case "DNS":
 		s.handleDNS(pkt, sender)
 	case "DIAMETER":
@@ -974,6 +1025,16 @@ func (s *Sniffer) handleRTCP(pkt *decoder.Packet, sender Sender) {
 	if !s.cfg.RtcpSettings.Active {
 		return
 	}
+	// The RTCP port range also carries RTP media (and, with rtcp-mux per
+	// RFC 5761, RTCP and RTP share a port). RTP is never forwarded: count
+	// it and drop it before RTCP parsing so it does not inflate RTCPFail.
+	if decoder.IsRTP(pkt.Payload) {
+		if s.debug.rtp {
+			log.Debug().Str("src", fmt.Sprintf("%s:%d", pkt.SrcIP, pkt.SrcPort)).Msg("[rtp] packet skipped")
+		}
+		s.stats.Inc(StatRTP)
+		return
+	}
 	jsonData, cid, mos := decoder.CorrelateRTCP(pkt.SrcIP, pkt.SrcPort, pkt.DstIP, pkt.DstPort, pkt.Payload)
 	if jsonData == nil {
 		s.stats.Inc(StatRTCPFail)
@@ -995,21 +1056,6 @@ func (s *Sniffer) handleRTCP(pkt *decoder.Packet, sender Sender) {
 		apiserver.ObserveRTCPMetrics(pkt.Payload, s.cfg.SystemSettings.NodeName, pkt.SrcIP, pkt.DstIP, s.promTargetMap)
 	}
 	s.sendHEPWithMOS(pkt, 5, mos, sender)
-}
-
-func (s *Sniffer) handleRTP(pkt *decoder.Packet, sender Sender) {
-	// RFC 5761 rtcp-mux: RTCP multiplexed on the RTP port.
-	// Detect by RTP version==2 and RTCP payload type range [200,223].
-	if len(pkt.Payload) >= 2 &&
-		(pkt.Payload[0]&0xC0)>>6 == 2 &&
-		pkt.Payload[1] >= 200 && pkt.Payload[1] <= 223 {
-		s.handleRTCP(pkt, sender)
-		return
-	}
-	if s.debug.rtp {
-		log.Debug().Str("src", fmt.Sprintf("%s:%d", pkt.SrcIP, pkt.SrcPort)).Msg("[rtp] packet")
-	}
-	s.stats.Inc(StatRTP)
 }
 
 func (s *Sniffer) handleDNS(pkt *decoder.Packet, sender Sender) {

@@ -18,6 +18,20 @@ const (
 	RTCPTypeXR    = 207 // Extended Reports
 )
 
+// IsRTP reports whether payload is an RTP packet rather than RTCP.
+//
+// Both share version 2 in the top two bits of the first byte. RFC 5761 §4
+// demultiplexes them on the second byte: RTCP packet types occupy 192-223,
+// a range RTP payload types (with or without the marker bit) must avoid.
+// heplify never forwards RTP media; callers use this to drop it early
+// instead of handing it to ParseRTCP.
+func IsRTP(payload []byte) bool {
+	if len(payload) < 2 || payload[0]>>6 != 2 {
+		return false
+	}
+	return payload[1] < 192 || payload[1] > 223
+}
+
 // RTCPHeader represents RTCP packet header
 type RTCPHeader struct {
 	Version     uint8

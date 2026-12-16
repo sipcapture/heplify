@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **RTCP BPF header check and protocol `filter` templates ([#422](https://github.com/sipcapture/heplify/issues/422))**: in 2.x, `SIPRTCP` mode built the RTCP capture filter from the port range alone (`udp and portrange 1024-65535`), so every RTP packet reached user space and inflated CPU and `rtcp_fail`. The kernel filter again matches only RTCP headers (version 2, payload type 200–207, including XR) for IPv4 and IPv6, covering the types `ParseRTCP` decodes. Per-protocol `filter` templates with `$minport`/`$maxport` substitution are applied again and replace the automatic `<proto> and portrange` expression for that protocol (config-file templates that were ignored now take effect as documented). An `RTP` protocol entry is now used only when the socket's `capture_mode` includes `RTP`: the packaged `heplify.json` (`SIP`, `RTCP`, `DIAMETER`) had an `RTP` entry on 1024–65535, which kept every RTP packet flowing to user space. That entry is now removed (see Deprecated).
+- **RTP no longer counted as `rtcp_fail`**: RTP that still reaches the RTCP handler (custom `bpf_filter`, a port-range-only `filter`, legacy `RTP` entries) is dropped before RTCP parsing and counted as `rtp`, using the RFC 5761 demultiplexing rule (second byte 192–223 is RTCP). RTCP multiplexed on the RTP port (rtcp-mux) is still decoded.
+
+### Changed
+
+- **Protocol `filter` templates take effect ([#422](https://github.com/sipcapture/heplify/issues/422))**: every non-empty `filter` in the `protocol` list is now part of the capture filter; before, all of them were ignored and only `min_port`/`max_port` and `protocol` were used. Review the templates in your config before upgrading. With the packaged `heplify.json`:
+  - `SIP` now drops UDP packets shorter than 128 bytes and TCP/SCTP packets shorter than 42 bytes (both measured on the whole frame), also matches SCTP on 5060–5090, and passes every IPv4 non-first fragment and every IPv6 packet with a fragment header, on any port, for reassembly.
+  - `DIAMETER` matches TCP/SCTP port 3868 from the template, whatever `min_port`/`max_port` say.
+  - `RTCP` checks the RTCP version and payload type in the kernel, for IPv4 and IPv6.
+- **Upgrading with an edited `/etc/heplify/heplify.json`**: the rpm, and the deb unless you take the package maintainer's version at the dpkg prompt, keep a locally edited config, so it keeps the 2.1.2 templates, which are now applied. The 2.1.2 `RTCP` template is IPv4-only, so RTCP over IPv6 is no longer captured, and it stops at payload type 204, which drops XR (207). Compare with the new default, saved next to it as `heplify.json.dpkg-dist` (deb) or `heplify.json.rpmnew` (rpm), and copy the `RTCP` `filter` line, or set it to `""` to use the built-in RTCP check. Remove the `RTP` entry (see Deprecated).
+
+### Deprecated
+
+- **`RTP` protocol and `SIPRTP` capture mode**: heplify never forwards RTP media; only RTCP is extracted from the media path. The protocol name `RTP` is now an alias for `RTCP`, and `-m SIPRTP` is handled as `SIPRTCP`; both log a warning at startup. The `RTP` entry is removed from `examples/heplify.json`. Rename `RTP` entries to `RTCP`.
+
 ## [2.1.2] - 2026-11-25
 
 ### Fixed

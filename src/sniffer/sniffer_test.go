@@ -2,6 +2,7 @@ package sniffer
 
 import (
 	"net"
+	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -42,6 +43,84 @@ func TestBuildBPFFilterWithSCTP(t *testing.T) {
 	expected := "(tcp and port 3868) or (sctp and port 3868)"
 	if filter != expected {
 		t.Fatalf("unexpected filter: got %q, want %q", filter, expected)
+	}
+}
+
+func TestBuildBPFFilterRTCPDefault(t *testing.T) {
+	s := &Sniffer{cfg: &config.Config{
+		ProtocolSettings: []config.ProtocolSettings{
+			{Name: "RTCP", MinPort: 1024, MaxPort: 65535, Protocol: []string{"udp"}},
+		},
+	}}
+	filter := s.buildBPFFilter(config.SocketSettings{})
+	if !strings.Contains(filter, "udp[9] >= 200") {
+		t.Fatalf("expected RTCP PT lower bound in filter, got %q", filter)
+	}
+	if !strings.Contains(filter, "udp[9] <= 207") {
+		t.Fatalf("expected RTCP PT upper bound 207 (incl. XR) in filter, got %q", filter)
+	}
+	if !strings.Contains(filter, "ip6[49] <= 207") {
+		t.Fatalf("expected IPv6 RTCP PT upper bound 207 in filter, got %q", filter)
+	}
+	if strings.Contains(filter, "(udp and portrange 1024-65535)") {
+		t.Fatalf("plain RTCP port-range filter without header check should be absent, got %q", filter)
+	}
+}
+
+func TestBuildBPFFilterUsesTemplate(t *testing.T) {
+	s := &Sniffer{cfg: &config.Config{
+		ProtocolSettings: []config.ProtocolSettings{
+			{
+				Name:     "CUSTOM",
+				Filter:   "udp and portrange $minport-$maxport and udp[8] = 1",
+				MinPort:  5000,
+				MaxPort:  6000,
+				Protocol: []string{"udp"},
+			},
+		},
+	}}
+	filter := s.buildBPFFilter(config.SocketSettings{})
+	expected := "(udp and portrange 5000-6000 and udp[8] = 1)"
+	if filter != expected {
+		t.Fatalf("unexpected filter: got %q, want %q", filter, expected)
+	}
+}
+
+func TestProtocolActiveRTPFollowsCaptureMode(t *testing.T) {
+	rtp := config.ProtocolSettings{Name: "RTP", MinPort: 1024, MaxPort: 65535, Protocol: []string{"udp"}}
+	hep := config.ProtocolSettings{Name: "HEP", MinPort: 9062, MaxPort: 9063, Protocol: []string{"udp"}}
+	cases := []struct {
+		name  string
+		proto config.ProtocolSettings
+		modes []string
+		want  bool
+	}{
+		{"RTP without RTP mode", rtp, []string{"SIP", "RTCP"}, false},
+		{"RTP with RTP mode", rtp, []string{"SIP", "RTP"}, true},
+		{"RTP with no capture mode", rtp, nil, true},
+		{"other entry not in capture mode", hep, []string{"SIP", "RTCP"}, true},
+	}
+	for _, tc := range cases {
+		if got := protocolActive(tc.proto, config.SocketSettings{CaptureMode: tc.modes}); got != tc.want {
+			t.Errorf("%s: protocolActive = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestBuildBPFFilterSkipsRTPWithoutRTPMode(t *testing.T) {
+	s := &Sniffer{cfg: &config.Config{
+		ProtocolSettings: []config.ProtocolSettings{
+			{Name: "SIP", MinPort: 5060, MaxPort: 5090, Protocol: []string{"udp"}},
+			{Name: "RTP", MinPort: 1024, MaxPort: 65535, Protocol: []string{"udp"}},
+		},
+	}}
+	filter := s.buildBPFFilter(config.SocketSettings{CaptureMode: []string{"SIP", "RTCP"}})
+	if want := "(udp and portrange 5060-5090)"; filter != want {
+		t.Fatalf("SIP+RTCP mode: got %q, want %q", filter, want)
+	}
+	filter = s.buildBPFFilter(config.SocketSettings{CaptureMode: []string{"SIP", "RTP"}})
+	if !strings.Contains(filter, "(udp and portrange 1024-65535)") {
+		t.Fatalf("SIP+RTP mode: expected RTP port range in filter, got %q", filter)
 	}
 }
 
@@ -255,4 +334,66 @@ func metricHasLabels(metricLabels []*io_prometheus_client.LabelPair, want map[st
 		}
 	}
 	return true
+}
+
+func rtcpTestSniffer() *Sniffer {
+	cfg := &config.Config{}
+	cfg.RtcpSettings.Active = true
+	return &Sniffer{cfg: cfg, stats: NewStats()}
+}
+
+func rtcpTestPacket(payload []byte) *decoder.Packet {
+	return &decoder.Packet{
+		SrcIP:   net.ParseIP("192.0.2.10"),
+		DstIP:   net.ParseIP("192.0.2.20"),
+		SrcPort: 40000,
+		DstPort: 40002,
+		Payload: payload,
+	}
+}
+
+func TestHandleRTCPDropsRTPWithoutCountingFailure(t *testing.T) {
+	s := rtcpTestSniffer()
+	rtp := make([]byte, 172)
+	rtp[0], rtp[1] = 0x80, 0x00 // V=2, PT=0 (PCMU)
+
+	s.handleRTCP(rtcpTestPacket(rtp), nil)
+
+	snap := s.stats.Snapshot()
+	if snap.RTP != 1 || snap.RTCPFail != 0 || snap.RTCP != 0 {
+		t.Fatalf("RTP=%d RTCPFail=%d RTCP=%d, want 1/0/0", snap.RTP, snap.RTCPFail, snap.RTCP)
+	}
+}
+
+func TestHandleRTCPStillParsesRTCP(t *testing.T) {
+	s := rtcpTestSniffer()
+	sr := make([]byte, 28)
+	sr[0], sr[1] = 0x80, decoder.RTCPTypeSR
+	sr[3] = 6
+
+	// No SDP was seen for this flow, so correlation fails: the packet must
+	// reach the RTCP path (RTCPFail), not be mistaken for RTP.
+	s.handleRTCP(rtcpTestPacket(sr), nil)
+
+	snap := s.stats.Snapshot()
+	if snap.RTP != 0 || snap.RTCPFail != 1 {
+		t.Fatalf("RTP=%d RTCPFail=%d, want 0/1", snap.RTP, snap.RTCPFail)
+	}
+}
+
+func TestHandleProtocolRTPIsRTCPAlias(t *testing.T) {
+	s := rtcpTestSniffer()
+	rtp := []byte{0x80, 0x08, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1}
+	sr := make([]byte, 28)
+	sr[0], sr[1] = 0x80, decoder.RTCPTypeSR
+	sr[3] = 6
+
+	proto := config.ProtocolSettings{Name: "RTP"}
+	s.handleProtocol(rtcpTestPacket(rtp), proto, config.SocketSettings{}, nil)
+	s.handleProtocol(rtcpTestPacket(sr), proto, config.SocketSettings{}, nil)
+
+	snap := s.stats.Snapshot()
+	if snap.RTP != 1 || snap.RTCPFail != 1 {
+		t.Fatalf("RTP=%d RTCPFail=%d, want 1/1", snap.RTP, snap.RTCPFail)
+	}
 }

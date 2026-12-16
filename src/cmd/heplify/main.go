@@ -152,7 +152,7 @@ func init() {
 	flag.StringVar(&portRange, "pr", "5060-5090", "Port range to capture SIP")
 
 	// Mode flags
-	flag.StringVar(&captureMode, "m", "SIPRTCP", "Capture mode [SIP, SIPDNS, SIPLOG, SIPRTCP, SIPRTP, SIPDIAMETER, DIAMETER]")
+	flag.StringVar(&captureMode, "m", "SIPRTCP", "Capture mode [SIP, SIPDNS, SIPLOG, SIPRTCP, SIPDIAMETER, DIAMETER, SIPRTCPDIAMETER]")
 	flag.BoolVar(&withVlan, "vlan", false, "Enable VLAN support")
 	flag.BoolVar(&withErspan, "erspan", false, "Enable ERSPAN support")
 
@@ -713,7 +713,10 @@ func parseCaptureMode(mode string) []string {
 	case "SIPRTCP":
 		return []string{"SIP", "RTCP"}
 	case "SIPRTP":
-		return []string{"SIP", "RTP"}
+		// Deprecated: heplify never forwards RTP media; RTCP (including
+		// rtcp-mux on the RTP port) is all that is extracted from the media path.
+		log.Warn().Msg("Capture mode SIPRTP is deprecated and handled as SIPRTCP: RTP media is never forwarded")
+		return []string{"SIP", "RTCP"}
 	case "DIAMETER":
 		return []string{"DIAMETER"}
 	case "SIPDIAMETER":
@@ -721,7 +724,7 @@ func parseCaptureMode(mode string) []string {
 	case "SIPRTCPDIAMETER":
 		return []string{"SIP", "RTCP", "DIAMETER"}
 	default:
-		log.Warn().Str("mode", mode).Msg("Unknown capture mode, falling back to SIPRTCP. Valid modes: SIP, SIPDNS, SIPLOG, SIPRTCP, SIPRTP, DIAMETER, SIPDIAMETER, SIPRTCPDIAMETER")
+		log.Warn().Str("mode", mode).Msg("Unknown capture mode, falling back to SIPRTCP. Valid modes: SIP, SIPDNS, SIPLOG, SIPRTCP, DIAMETER, SIPDIAMETER, SIPRTCPDIAMETER")
 		return []string{"SIP", "RTCP"}
 	}
 }
@@ -793,7 +796,7 @@ func parseSize(s string) int64 {
 }
 
 // buildProtocolSettings constructs ProtocolSettings for each protocol in captureMode.
-// SIP uses the user-specified port range; RTCP/RTP use the standard media range 1024-65535.
+// SIP uses the user-specified port range; RTCP uses the standard media range 1024-65535.
 func buildProtocolSettings(modes []string, sipMin, sipMax uint16) []config.ProtocolSettings {
 	var ps []config.ProtocolSettings
 	for _, m := range modes {
@@ -813,14 +816,6 @@ func buildProtocolSettings(modes []string, sipMin, sipMax uint16) []config.Proto
 				MaxPort:     65535,
 				Protocol:    []string{"udp"},
 				Description: "RTCP",
-			})
-		case "RTP":
-			ps = append(ps, config.ProtocolSettings{
-				Name:        "RTP",
-				MinPort:     1024,
-				MaxPort:     65535,
-				Protocol:    []string{"udp"},
-				Description: "RTP",
 			})
 		case "DNS":
 			ps = append(ps, config.ProtocolSettings{
