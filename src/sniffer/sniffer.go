@@ -122,13 +122,27 @@ func parseDebugFlags(selectors []string) debugFlags {
 	return f
 }
 
-// isResponseToMethod reports whether a SIP payload is a response to the given
-// request method, i.e. whether it starts with "SIP/2.0" and its CSeq header
-// carries the method (e.g. "CSeq: 31415 OPTIONS"). Method names are matched
-// exactly (RFC 3261 §7.1), same as the request prefix check in handleSIP.
-func isResponseToMethod(payload []byte, method string) bool {
-	return bytes.HasPrefix(payload, []byte("SIP/2.0")) &&
-		bytes.Equal(cseqMethod(payload), []byte(method))
+// discardSIPMethod reports whether a SIP payload should be dropped because its
+// method is listed in methods. Requests are matched by an exact case-sensitive
+// payload prefix; responses (payload starts with "SIP/2.0") by an exact match
+// against the CSeq method token (RFC 3261 §7.1). CSeq is parsed at most once.
+func discardSIPMethod(payload []byte, methods []string) bool {
+	if len(methods) == 0 {
+		return false
+	}
+	var respMethod []byte
+	if bytes.HasPrefix(payload, []byte("SIP/2.0")) {
+		respMethod = cseqMethod(payload)
+	}
+	for _, method := range methods {
+		if len(payload) >= len(method) && string(payload[:len(method)]) == method {
+			return true
+		}
+		if len(respMethod) > 0 && string(respMethod) == method {
+			return true
+		}
+	}
+	return false
 }
 
 // New creates a new Sniffer. sender may be nil during testing.
@@ -960,19 +974,10 @@ func (s *Sniffer) handleSIP(pkt *decoder.Packet, sender Sender) {
 	}
 
 	// SIP method discard: requests start with the method; responses
-	// carry it only in the CSeq header, so check both. Method names are
-	// matched case-sensitively (RFC 3261 §7.1).
-	var respMethod []byte
-	if len(s.cfg.SipSettings.DiscardMethods) > 0 && bytes.HasPrefix(pkt.Payload, []byte("SIP/2.0")) {
-		respMethod = cseqMethod(pkt.Payload)
-	}
-	for _, method := range s.cfg.SipSettings.DiscardMethods {
-		if len(pkt.Payload) >= len(method) && string(pkt.Payload[:len(method)]) == method {
-			return
-		}
-		if len(respMethod) > 0 && string(respMethod) == method {
-			return
-		}
+	// carry it only in the CSeq header. Method names are matched
+	// case-sensitively (RFC 3261 §7.1).
+	if discardSIPMethod(pkt.Payload, s.cfg.SipSettings.DiscardMethods) {
+		return
 	}
 
 	// Extract Call-ID for RTCP correlation
