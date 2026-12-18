@@ -9,6 +9,7 @@ import (
 	io_prometheus_client "github.com/prometheus/client_model/go"
 	"github.com/sipcapture/heplify/src/config"
 	"github.com/sipcapture/heplify/src/decoder"
+	"github.com/sipcapture/heplify/src/transport"
 )
 
 func TestBuildBPFFilter(t *testing.T) {
@@ -243,6 +244,58 @@ func TestCarrierResolverMatchesSourceThenDestination(t *testing.T) {
 	}
 	if got := resolver.Resolve(net.ParseIP("203.0.113.10"), net.ParseIP("198.51.100.20")); got != "other" {
 		t.Fatalf("default carrier = %q, want other", got)
+	}
+}
+
+// stubSender records HEP forwards from handleSIP without a real transport.
+type stubSender struct {
+	sent int
+}
+
+func (s *stubSender) SendNoErr([]byte)                  { s.sent++ }
+func (s *stubSender) SendRecord(transport.PacketRecord) { s.sent++ }
+func (s *stubSender) HasFlightClients() bool            { return false }
+
+func TestHandleSIPDiscardMethods(t *testing.T) {
+	src := net.ParseIP("192.0.2.10")
+	dst := net.ParseIP("192.0.2.20")
+	optionsReq := []byte("OPTIONS sip:bob@example.com SIP/2.0\r\nCSeq: 1 OPTIONS\r\nCall-ID: opt-1\r\n\r\n")
+	optionsResp := []byte("SIP/2.0 200 OK\r\nCSeq: 1 OPTIONS\r\nCall-ID: opt-1\r\n\r\n")
+	inviteReq := []byte("INVITE sip:bob@example.com SIP/2.0\r\nCSeq: 1 INVITE\r\nCall-ID: inv-1\r\n\r\n")
+	inviteResp := []byte("SIP/2.0 200 OK\r\nCSeq: 1 INVITE\r\nCall-ID: inv-1\r\n\r\n")
+	notifyLower := []byte("SIP/2.0 200 OK\r\nCSeq: 9 notify\r\nCall-ID: nfy-1\r\n\r\n")
+
+	cases := []struct {
+		name    string
+		methods []string
+		payload []byte
+		want    int
+	}{
+		{"drop OPTIONS request", []string{"OPTIONS"}, optionsReq, 0},
+		{"drop OPTIONS response", []string{"OPTIONS"}, optionsResp, 0},
+		{"keep INVITE request", []string{"OPTIONS"}, inviteReq, 1},
+		{"keep INVITE response", []string{"OPTIONS"}, inviteResp, 1},
+		{"lowercase -dim keeps OPTIONS request", []string{"options"}, optionsReq, 1},
+		{"lowercase -dim keeps OPTIONS response", []string{"options"}, optionsResp, 1},
+		{"NOTIFY does not match notify CSeq", []string{"NOTIFY"}, notifyLower, 1},
+		{"empty methods forwards OPTIONS request", nil, optionsReq, 1},
+		{"empty methods forwards OPTIONS response", nil, optionsResp, 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			sender := &stubSender{}
+			cfg := &config.Config{}
+			cfg.SipSettings.DiscardMethods = c.methods
+			s := &Sniffer{
+				cfg:      cfg,
+				stats:    NewStats(),
+				carriers: newCarrierResolver(nil),
+			}
+			s.handleSIP(testSIPPacket(src, dst, c.payload), sender)
+			if sender.sent != c.want {
+				t.Fatalf("forwarded = %d, want %d", sender.sent, c.want)
+			}
+		})
 	}
 }
 

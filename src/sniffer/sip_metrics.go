@@ -72,18 +72,38 @@ func parseSIPMetricWithMethods(payload []byte, methods sipMethodSet) (sipMetric,
 	return sipMetric{Method: normalizeSIPMethod(string(fields[0]), methods)}, true
 }
 
-func parseCSeqMethod(payload []byte, methods sipMethodSet) string {
-	headers, _, _ := bytes.Cut(payload, []byte("\r\n\r\n"))
-	for _, line := range bytes.Split(headers, []byte("\r\n")) {
+// cseqMethod returns the raw CSeq method token from a SIP message (no case
+// change). Header names are matched case-insensitively and HCOLON whitespace
+// before the colon is tolerated. Scanning stops at the first empty line so
+// message bodies are never inspected; LF-only line endings are accepted.
+func cseqMethod(payload []byte) []byte {
+	for len(payload) > 0 {
+		var line []byte
+		if i := bytes.IndexByte(payload, '\n'); i >= 0 {
+			line, payload = payload[:i], payload[i+1:]
+		} else {
+			line, payload = payload, nil
+		}
+		line = bytes.TrimRight(line, "\r")
+		if len(line) == 0 {
+			break // end of headers
+		}
 		name, value, ok := bytes.Cut(line, []byte(":"))
 		if !ok || !bytes.EqualFold(bytes.TrimSpace(name), []byte("CSeq")) {
 			continue
 		}
 		fields := bytes.Fields(value)
 		if len(fields) < 2 {
-			return "UNKNOWN"
+			return nil
 		}
-		return normalizeSIPMethod(string(fields[1]), methods)
+		return fields[1]
+	}
+	return nil
+}
+
+func parseCSeqMethod(payload []byte, methods sipMethodSet) string {
+	if m := cseqMethod(payload); m != nil {
+		return normalizeSIPMethod(string(m), methods)
 	}
 	return "UNKNOWN"
 }

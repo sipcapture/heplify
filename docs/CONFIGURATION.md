@@ -220,7 +220,7 @@ A socket-level `bpf_filter` (or `-bpf`) still overrides the entire auto-generate
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `deduplicate` | bool | `false` | Drop duplicate SIP packets |
-| `discard_methods` | []string | `[]` | Drop SIP packets matching these methods, e.g. `["OPTIONS","NOTIFY"]` |
+| `discard_methods` | []string | `[]` | Drop SIP requests with these methods and the responses to them (matched on the CSeq method, case-sensitive), e.g. `["OPTIONS","NOTIFY"]` |
 | `discard_ips` | []string | `[]` | Drop packets matching source **or** destination IP |
 | `discard_src_ips` | []string | `[]` | Drop packets matching source IP |
 | `discard_dst_ips` | []string | `[]` | Drop packets matching destination IP |

@@ -170,7 +170,7 @@ func init() {
 
 	// Filtering flags
 	flag.BoolVar(&dedup, "dd", false, "Enable packet deduplication")
-	flag.StringVar(&discardMethods, "dim", "", "Discard SIP methods (comma-separated) [OPTIONS,NOTIFY]")
+	flag.StringVar(&discardMethods, "dim", "", "Discard SIP requests and their responses by method (comma-separated) [OPTIONS,NOTIFY]")
 	flag.StringVar(&discardIPs, "diip", "", "Discard packets by IP (src or dst)")
 	flag.StringVar(&discardSrcIPs, "disip", "", "Discard packets by source IP")
 	flag.StringVar(&discardDstIPs, "didip", "", "Discard packets by destination IP")
