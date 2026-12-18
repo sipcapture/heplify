@@ -122,6 +122,39 @@ func parseDebugFlags(selectors []string) debugFlags {
 	return f
 }
 
+// isResponseToMethod reports whether a SIP payload is a response to the given
+// request method, i.e. whether it starts with "SIP/2.0" and its CSeq header
+// carries the method (e.g. "CSeq: 31415 OPTIONS"). This lets -dim also
+// discard the answers (200 OK, 408, 481, ...) of discarded requests.
+func isResponseToMethod(payload []byte, method string) bool {
+	if !bytes.HasPrefix(payload, []byte("SIP/2.0")) {
+		return false
+	}
+	// Header names are case-insensitive (RFC 3261); stop at the empty line
+	// that ends the header section so message bodies are never scanned.
+	for len(payload) > 0 {
+		var line []byte
+		if i := bytes.IndexByte(payload, '\n'); i >= 0 {
+			line, payload = payload[:i], payload[i+1:]
+		} else {
+			line, payload = payload, nil
+		}
+		line = bytes.TrimRight(line, "\r")
+		if len(line) == 0 {
+			break // end of headers
+		}
+		if len(line) < 5 || !bytes.EqualFold(line[:5], []byte("CSeq:")) {
+			continue
+		}
+		// CSeq: <cseq-value> <method> — the method is the last token.
+		if fields := bytes.Fields(line[5:]); len(fields) > 1 &&
+			bytes.EqualFold(fields[len(fields)-1], []byte(method)) {
+			return true
+		}
+	}
+	return false
+}
+
 // New creates a new Sniffer. sender may be nil during testing.
 func New(cfg *config.Config, lua *script.Engine) *Sniffer {
 	cache, _ := lru.New(10000)
@@ -950,9 +983,13 @@ func (s *Sniffer) handleSIP(pkt *decoder.Packet, sender Sender) {
 		}
 	}
 
-	// SIP method discard
+	// SIP method discard: requests start with the method; responses
+	// carry it only in the CSeq header, so check both.
 	for _, method := range s.cfg.SipSettings.DiscardMethods {
 		if len(pkt.Payload) >= len(method) && string(pkt.Payload[:len(method)]) == method {
+			return
+		}
+		if isResponseToMethod(pkt.Payload, method) {
 			return
 		}
 	}
