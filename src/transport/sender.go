@@ -30,7 +30,6 @@ const (
 
 	initialReconnectBackoff = time.Second
 	maxReconnectBackoff     = 30 * time.Second
-	maxDrainBatchMessages   = 1000
 
 	// dialTimeout and writeTimeout keep a dead or stalled HEP server from
 	// blocking the single send worker forever.
@@ -87,7 +86,7 @@ type Sender struct {
 	mu              sync.RWMutex
 	closed          atomic.Bool
 	stopCh          chan struct{}
-	drainInProgress atomic.Bool
+	drainSnapshotMu sync.Mutex
 	workerWG        sync.WaitGroup
 	reconnectWG     sync.WaitGroup
 }
@@ -290,8 +289,9 @@ func (s *Sender) reconnectLoop(client *HEPClient, reason string) {
 				Str("reason", reason).
 				Msg("Connected to HEP server")
 
-			// Try to drain buffer after successful connection.
-			go s.drainBuffer(client)
+			// This goroutine is tracked by reconnectWG, so Close waits for
+			// the delivered prefix to be removed from the spool.
+			s.drainBuffer(client)
 			return
 		}
 
@@ -407,12 +407,31 @@ func (s *Sender) startWorker() {
 //
 // Arrow Flight clients are skipped here — they receive structured data via SendRecord.
 func (s *Sender) sendToAll(msg []byte) {
-	primarySent := s.sendToGroup(msg, false)
-	if !primarySent {
-		backupSent := s.sendToGroup(msg, true)
-		if !backupSent {
-			s.bufferToFile(msg)
-			apiserver.IncTransportError("", "")
+	// The spool is shared by all peers. Decide once, after both tiers.
+	if !s.sendToGroup(msg, false) && !s.sendToGroup(msg, true) {
+		s.bufferToFile(msg)
+		apiserver.IncTransportError("", "")
+		if s.bufferEnabled && !s.closed.Load() {
+			s.drainIfReconnected()
+		}
+	}
+}
+
+// A peer may have reconnected and drained the previous snapshot while we
+// tried the remaining peers. Check after the append so this packet cannot
+// get stranded waiting for another reconnect.
+func (s *Sender) drainIfReconnected() {
+	for _, tc := range s.clients {
+		if tc.kind != kindHEP {
+			continue
+		}
+		c := tc.hep
+		c.mu.Lock()
+		ready := c.conn != nil && c.state == stateConnected
+		c.mu.Unlock()
+		if ready {
+			s.reconnectWG.Go(func() { s.drainBuffer(c) })
+			return
 		}
 	}
 }
@@ -450,9 +469,6 @@ func (s *Sender) sendToGroup(msg []byte, failoverOnly bool) bool {
 		n, wireLen, err := client.write(conn, msg, payloadZip)
 		if err != nil {
 			s.handleWriteError(client, conn, err, msg, wireLen)
-			if !sent {
-				s.bufferToFile(msg)
-			}
 			continue
 		}
 
@@ -590,12 +606,15 @@ func (s *Sender) bufferToFile(data []byte) {
 	}
 }
 
-// drainBuffer reads buffered HEP data and sends it
+// drainBuffer sends one snapshot, keeping any unsent tail and concurrent appends.
 func (s *Sender) drainBuffer(client *HEPClient) {
-	if !s.drainInProgress.CompareAndSwap(false, true) {
+	// A reconnect during a failed drain must pick up the remaining messages
+	// after that drain commits its progress. Keep appends independent.
+	s.drainSnapshotMu.Lock()
+	defer s.drainSnapshotMu.Unlock()
+	if s.closed.Load() {
 		return
 	}
-	defer s.drainInProgress.Store(false)
 
 	// Check if buffer file exists
 	if _, err := os.Stat(s.bufferFile); os.IsNotExist(err) {
@@ -614,19 +633,15 @@ func (s *Sender) drainBuffer(client *HEPClient) {
 		return
 	}
 
-	// Parse and send length-prefixed messages
+	// Walk the full snapshot once. A healthy connection may never reconnect.
 	offset := 0
 	sentCount := 0
 	bytesConsumed := 0
-	for offset+4 <= len(data) {
-		if sentCount >= maxDrainBatchMessages {
-			break
-		}
-
+	for offset+4 <= len(data) && !s.closed.Load() {
 		msgLen := binary.BigEndian.Uint32(data[offset : offset+4])
 		offset += 4
 
-		if offset+int(msgLen) > len(data) {
+		if uint64(msgLen) > uint64(len(data)-offset) {
 			break
 		}
 
@@ -655,15 +670,32 @@ func (s *Sender) drainBuffer(client *HEPClient) {
 	}
 
 	if sentCount > 0 {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		// Avoid reading the whole spool a second time on a complete drain.
+		fi, err := os.Stat(s.bufferFile)
+		if err != nil {
+			log.Error().Str("component", "sender").Err(err).Msg("Failed to stat buffer file")
+			return
+		}
+		if fi.Size() < int64(bytesConsumed) {
+			return // The file was truncated externally.
+		}
 		log.Info().
 			Str("component", "sender").
 			Str("transport", client.proto).
 			Str("addr", client.addr).
 			Int("count", sentCount).
-			Int("remaining_bytes", len(data)-bytesConsumed).
+			Int64("remaining_bytes", fi.Size()-int64(bytesConsumed)).
 			Msg("Sent buffered HEP messages")
-		s.mu.Lock()
-		defer s.mu.Unlock()
+		if fi.Size() == int64(bytesConsumed) {
+			if err := os.Truncate(s.bufferFile, 0); err != nil {
+				log.Error().Str("component", "sender").Err(err).Msg("Failed to truncate buffer file")
+				return
+			}
+			apiserver.SetBufferSizeBytes(0)
+			return
+		}
 		// bufferToFile may have appended while we were sending (it only
 		// appends), so keep everything after what we consumed, including
 		// those new messages. Rewriting from the old snapshot lost them.
@@ -677,11 +709,6 @@ func (s *Sender) drainBuffer(client *HEPClient) {
 			return
 		}
 		remaining := current[bytesConsumed:]
-		if len(remaining) == 0 {
-			_ = os.Truncate(s.bufferFile, 0)
-			apiserver.SetBufferSizeBytes(0)
-			return
-		}
 		tmp, err := os.CreateTemp(filepath.Dir(s.bufferFile), filepath.Base(s.bufferFile)+".*.tmp")
 		if err != nil {
 			log.Error().Str("component", "sender").Err(err).Msg("Failed to create temporary drain file")
